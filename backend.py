@@ -23,7 +23,7 @@ import uuid
 
 BASE_URL = "https://auction-service-stage.qac24svc.dev"
 BID_BASE_URL = BASE_URL
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 USER_AGENT = f"AuctionDesk/{APP_VERSION}"
 MAX_CARS = 1000
 MAX_RESPONSE_BYTES = 256 * 1024

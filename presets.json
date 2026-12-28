@@ -26,7 +26,7 @@
     "id": "ocb",
     "name": "OCB auction",
     "baseUrl": "https://auction-service-stage.qac24svc.dev",
-    "endpoint": "/internal/v1/requestBid",
+    "endpoint": "/v1/requestBid",
     "headers": {
       "Content-Type": "application/json",
       "cache-control": "no-cache"
@@ -49,7 +49,7 @@
     "id": "c2d",
     "name": "Touch & Buy (C2D)",
     "baseUrl": "https://auction-service-stage.qac24svc.dev",
-    "endpoint": "/internal/v1/requestBid",
+    "endpoint": "/v1/requestBid",
     "headers": {
       "Content-Type": "application/json",
       "cache-control": "no-cache"

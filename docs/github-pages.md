@@ -14,29 +14,30 @@ succeeded. Public HTTPS checks returned HTTP 200 for the dashboard and all
 required static assets, which matched the tested build. This verifies the
 published interface; a successful auction POST remains unverified.
 
-## Version 1.1.1 service host update
+## Version 1.1.2 bid route update
 
-All three auction types now default to `https://auction-service-stage.qac24svc.dev`.
-Their payload formats and internal endpoint paths remain the same:
+All three auction types default to `https://auction-service-stage.qac24svc.dev`.
+OCB and Touch & Buy now use `/v1/requestBid`. Live keeps its existing
+`/internal/v1/auction` path, and all payload formats remain the same:
 
 | Type | Full default request URL |
 | --- | --- |
 | Live | `https://auction-service-stage.qac24svc.dev/internal/v1/auction` |
-| OCB | `https://auction-service-stage.qac24svc.dev/internal/v1/requestBid` |
-| Touch & Buy (C2D) | `https://auction-service-stage.qac24svc.dev/internal/v1/requestBid` |
+| OCB | `https://auction-service-stage.qac24svc.dev/v1/requestBid` |
+| Touch & Buy (C2D) | `https://auction-service-stage.qac24svc.dev/v1/requestBid` |
 
 After the updated deployment succeeds, finish any active queue and export its
 results before hard reloading the dashboard. Use Command+Shift+R on Mac or
-Ctrl+Shift+R on Windows, check for **v1.1.1** in the sidebar, and inspect the full
+Ctrl+Shift+R on Windows, check for **v1.1.2** in the sidebar, and inspect the full
 URL in Review requests. Saved `auction-api-stage.qac24svc.dev` defaults migrate
 to the service host. Custom origins remain available in Connection settings.
 Existing desktop installations need a newly built package to update their
 runner; refreshing their browser tab alone does not replace the installed app.
 
-Read-only route checks found HTTP 404 on the former host's two internal routes
-and HTTP 405 with `Allow: POST` on the service host's corresponding routes. This
-confirms different routing behavior; it does not verify a successful auction
-POST. The `/internal/v1/` paths are retained.
+A previous read-only GET to the service host's `/v1/requestBid` route returned
+HTTP 401. A GET response does not establish the result of an auction POST.
+Authorization requirements remain controlled by the API; no successful auction
+POST has been verified for this revised route.
 
 ## Enable publishing
 
@@ -98,12 +99,13 @@ access. The user's device still needs any required VPN and a valid certificate
 chain for the API.
 
 Cross-origin calls require the API to allow the deployed site's origin, `POST`,
-and the request headers through CORS. Read-only staging preflight checks returned
-HTTP 204 with permission for the tested Pages origin and JSON request headers.
-The `https://tushar-cars24.github.io` origin passed both endpoint preflights on
-29 December 2026. No auction POST was used to verify a successful auction from
-the deployed site. The actual response, including error responses, must also
-include appropriate CORS headers for the browser to read it.
+and the request headers through CORS. Earlier read-only staging preflight checks
+returned HTTP 204 for the tested Pages origin and JSON request headers on the
+routes checked. Those checks do not establish CORS permission or auction POST
+acceptance for the revised `/v1/requestBid` route. No auction POST was used to
+verify a successful auction from the deployed site. The actual response,
+including error responses, must also include appropriate CORS headers for the
+browser to read it.
 
 The browser always verifies TLS certificates. It controls Cookie and User-Agent
 headers, so these cannot be supplied through the browser dashboard's advanced

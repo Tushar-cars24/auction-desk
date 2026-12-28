@@ -19,7 +19,7 @@ for (const preset of presets) {
 const bootstrap = {
   presets,
   defaults: { baseUrl: origin, bidBaseUrl: origin, verifyTls: true, delaySeconds: 1, timeoutSeconds: 30 },
-  runtime: { mode: "browser", version: "1.1.1" },
+  runtime: { mode: "browser", version: "1.1.2" },
 };
 const bidBody = {
   requestedC24Quote: 0, carId: 123, requestType: "pll",
@@ -81,7 +81,7 @@ test("all three types preview and dispatch exact payloads with the required ID t
     assert.deepEqual([run.processed, run.succeeded, run.failed], [2, 2, 0]);
     assert.equal(requests.length, 2);
     for (const [index, sent] of requests.entries()) {
-      assert.equal(sent.url, origin + (type === "live" ? "/internal/v1/auction" : "/internal/v1/requestBid"));
+      assert.equal(sent.url, origin + (type === "live" ? "/internal/v1/auction" : "/v1/requestBid"));
       assert.equal(sent.options.method, "POST");
       assert.equal(sent.options.mode, "cors");
       assert.equal(sent.options.credentials, "omit");
@@ -194,7 +194,7 @@ test("dispatch stays sequential through HTTP failures and never retries or follo
   const run = await complete(api, started.id);
   assert.equal(maximumActive, 1);
   assert.equal(seen.length, 3);
-  assert.equal(seen.every((request) => request.url === origin + "/internal/v1/requestBid" && request.options.redirect === "error"), true);
+  assert.equal(seen.every((request) => request.url === origin + "/v1/requestBid" && request.options.redirect === "error"), true);
   assert.deepEqual(run.results.map((result) => result.statusCode), statuses);
   assert.deepEqual(run.results.map((result) => result.response), statuses.map((status) => `response-${status}`));
   assert.deepEqual([run.failed, run.succeeded, run.processed], [3, 0, 3]);

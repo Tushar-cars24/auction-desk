@@ -17,12 +17,12 @@
     "routing": {
       "baseUrl": "https://auction-service-stage.qac24svc.dev",
       "livePath": "/internal/v1/auction",
-      "bidPath": "/internal/v1/requestBid",
-      "readOnlyGetStatus": 405,
-      "allowedMethod": "POST",
-      "browserPreflightStatus": 204
+      "bidPath": "/v1/requestBid",
+      "browserPreflightStatus": 204,
+      "liveReadOnlyGetStatus": 405,
+      "bidReadOnlyGetStatus": 401
     }
   },
-  "applicationVersion": "1.1.1",
+  "applicationVersion": "1.1.2",
   "defaultApiBaseUrl": "https://auction-service-stage.qac24svc.dev"
 }

@@ -113,7 +113,7 @@ class AuctionServiceTests(unittest.TestCase):
         self.assertEqual(presets["live"]["payload"], LIVE_PAYLOAD)
         for kind in ("ocb", "c2d"):
             self.assertEqual(presets[kind]["payload"], BID_PAYLOAD)
-            self.assertEqual(presets[kind]["endpoint"], "/internal/v1/requestBid")
+            self.assertEqual(presets[kind]["endpoint"], "/v1/requestBid")
             self.assertEqual(presets[kind]["baseUrl"], "https://auction-service-stage.qac24svc.dev")
             self.assertEqual(presets[kind]["headers"], {
                 "Content-Type": "application/json", "cache-control": "no-cache",
@@ -127,8 +127,8 @@ class AuctionServiceTests(unittest.TestCase):
     def test_default_routes_use_latest_bid_destination_without_browser_metadata(self):
         expected = {
             "live": "https://auction-service-stage.qac24svc.dev/internal/v1/auction",
-            "ocb": "https://auction-service-stage.qac24svc.dev/internal/v1/requestBid",
-            "c2d": "https://auction-service-stage.qac24svc.dev/internal/v1/requestBid",
+            "ocb": "https://auction-service-stage.qac24svc.dev/v1/requestBid",
+            "c2d": "https://auction-service-stage.qac24svc.dev/v1/requestBid",
         }
         with mock.patch.object(backend.request, "build_opener", side_effect=AssertionError("Preview must not authenticate or send requests")) as opener:
             for kind, url in expected.items():
@@ -152,8 +152,8 @@ class AuctionServiceTests(unittest.TestCase):
     def test_each_auction_posts_expected_payload_to_fixed_endpoint(self):
         for kind, template, path in (
             ("live", LIVE_PAYLOAD, "/internal/v1/auction"),
-            ("ocb", BID_PAYLOAD, "/internal/v1/requestBid"),
-            ("c2d", BID_PAYLOAD, "/internal/v1/requestBid"),
+            ("ocb", BID_PAYLOAD, "/v1/requestBid"),
+            ("c2d", BID_PAYLOAD, "/v1/requestBid"),
         ):
             with self.subTest(type=kind):
                 self.server.captured.clear()

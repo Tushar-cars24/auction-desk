@@ -1,12 +1,13 @@
 AUCTION DESK - SHARE AND START
 
-VERSION 1.1.1
+VERSION 1.1.2
 
-SERVICE HOST UPDATE
-All three types now use https://auction-service-stage.qac24svc.dev with their
-existing internal endpoint paths. Finish any active queue and export results,
+BID ROUTE UPDATE
+All three types use https://auction-service-stage.qac24svc.dev. Live keeps
+/internal/v1/auction; OCB and Touch & Buy now use /v1/requestBid.
+Finish any active queue and export results,
 then hard reload the browser dashboard: Command+Shift+R on Mac or Ctrl+Shift+R
-on Windows. Check the sidebar shows v1.1.1 and Review requests shows this host.
+on Windows. Check the sidebar shows v1.1.2 and Review requests shows this host.
 Saved settings using the old auction-api-stage.qac24svc.dev default migrate to
 the service host. Custom origins remain available in Connection settings.
 
@@ -56,12 +57,12 @@ Refreshing a browser tab does not update an already-running desktop launcher.
 REQUEST DESTINATIONS
 Live: https://auction-service-stage.qac24svc.dev/internal/v1/auction
 OCB and Touch & Buy:
-https://auction-service-stage.qac24svc.dev/internal/v1/requestBid
+https://auction-service-stage.qac24svc.dev/v1/requestBid
 
 Each bid request sends its selected car ID as a JSON number. Live keeps its
 existing string car ID and creates a fresh start time when sending each car.
-Business values remain editable. No token or authentication call is added.
-A readable HTTP 403 or 412 needs its response details or server logs to establish
+Business values remain editable. Authorization requirements are set by the API.
+A readable HTTP 401, 403, or 412 needs response details or server logs to establish
 the cause. After an uncertain result, check the remote auction before resending;
 requests are not retried automatically.
 

@@ -147,8 +147,8 @@ test("configuration and summary use the correct destination for every auction ty
   prepareRouting(harness);
   for (const [type, origin, endpoint] of [
     ["live", liveBaseUrl, "/internal/v1/auction"],
-    ["ocb", bidBaseUrl, "/internal/v1/requestBid"],
-    ["c2d", bidBaseUrl, "/internal/v1/requestBid"],
+    ["ocb", bidBaseUrl, "/v1/requestBid"],
+    ["c2d", bidBaseUrl, "/v1/requestBid"],
   ]) {
     harness.dashboard.state.type = type;
     const config = harness.dashboard.configInput();
@@ -223,7 +223,7 @@ test("v2 former staging default migrates while preserving Live and certificate p
     harness.dashboard.state.type = type;
     assert.equal(harness.dashboard.configInput().baseUrl, bidBaseUrl);
     harness.dashboard.updateSummary();
-    assert.equal(harness.elements.get("summary-path").textContent, "/internal/v1/requestBid");
+    assert.equal(harness.elements.get("summary-path").textContent, "/v1/requestBid");
   }
 });
 
@@ -584,7 +584,7 @@ test("legacy saved API defaults migrate both origin fields to the service host f
       assert.equal(harness.dashboard.state.settings.baseUrl, liveBaseUrl, key);
       assert.equal(harness.dashboard.state.settings.bidBaseUrl, bidBaseUrl, key);
       assert.equal(harness.dashboard.state.settings.verifyTls, browser, key);
-      for (const [type, endpoint] of [["live", "/internal/v1/auction"], ["ocb", "/internal/v1/requestBid"], ["c2d", "/internal/v1/requestBid"]]) {
+      for (const [type, endpoint] of [["live", "/internal/v1/auction"], ["ocb", "/v1/requestBid"], ["c2d", "/v1/requestBid"]]) {
         harness.dashboard.state.type = type;
         assert.equal(harness.dashboard.configInput().baseUrl, "https://auction-service-stage.qac24svc.dev");
         harness.dashboard.updateSummary();

@@ -33,11 +33,12 @@ manually from the repository's Actions tab. In **Settings > Pages**, select
 See [the GitHub Pages guide](docs/github-pages.md) for deployment, local preview,
 API requirements, and troubleshooting.
 
-Version 1.1.1 uses `https://auction-service-stage.qac24svc.dev` for all three
-auction types and retains the `/internal/v1/auction` and
-`/internal/v1/requestBid` paths. To update an existing browser tab, finish the
+Version 1.1.2 uses `https://auction-service-stage.qac24svc.dev` for all three
+auction types. Live keeps `/internal/v1/auction`; OCB and Touch & Buy use
+`https://auction-service-stage.qac24svc.dev/v1/requestBid`.
+To update an existing browser tab, finish the
 active queue and export results, then hard reload with Command+Shift+R on Mac or
-Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.1.1** and Review
+Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.1.2** and Review
 requests shows the service host. Saved settings that use the old
 `auction-api-stage.qac24svc.dev` default migrate to the new default; custom
 origins remain available in Connection settings.
@@ -51,9 +52,10 @@ Keep the browser tab open while a queue is active. Queue and run history are
 held in that tab's memory and are lost on reload or close. Export CSV or JSON to
 keep results. Browser requests always verify TLS and cannot override Cookie or
 User-Agent headers. The API must permit the deployed origin through CORS.
-Read-only staging preflights allowed the tested GitHub Pages origin and JSON
-POST headers; a successful auction POST from the deployed site has not been
-verified. The API's actual responses also need CORS permission for this origin.
+Earlier read-only staging preflights allowed the tested GitHub Pages origin and
+JSON POST headers on the routes checked. They do not establish CORS permission
+or successful auction execution on the revised `/v1/requestBid` route. The API's
+actual responses also need CORS permission for this origin.
 
 ## Share and open the desktop version
 
@@ -89,8 +91,8 @@ execution on a Windows device remains unverified.
 | Type | Default API origin | Endpoint |
 | --- | --- | --- |
 | Live | `https://auction-service-stage.qac24svc.dev` | `/internal/v1/auction` |
-| OCB | `https://auction-service-stage.qac24svc.dev` | `/internal/v1/requestBid` |
-| Touch & Buy (C2D) | `https://auction-service-stage.qac24svc.dev` | `/internal/v1/requestBid` |
+| OCB | `https://auction-service-stage.qac24svc.dev` | `/v1/requestBid` |
+| Touch & Buy (C2D) | `https://auction-service-stage.qac24svc.dev` | `/v1/requestBid` |
 
 OCB and Touch & Buy use the latest supplied ten-field RequestBid format. Each
 selected car replaces the example ID below with a JSON number:
@@ -132,8 +134,8 @@ connection failure, reload, or shutdown, verify the auction's state before
 resubmitting because the API may already have applied the request.
 
 An HTTP 2xx response records HTTP acceptance; inspect the body for the business
-outcome. HTTP 403 and 412 require their response details and, where needed,
-server logs. The dashboard adds no authentication API call or token. Changing the
+outcome. HTTP 401, 403, and 412 require their response details and, where needed,
+server logs. Authorization requirements are controlled by the API. Changing the
 request contract or publishing the interface does not establish that every car
 will be accepted. Reviewing requests and running a dry run make no auction calls.
 
