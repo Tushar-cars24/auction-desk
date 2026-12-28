@@ -1,0 +1,47 @@
+name: Build portable Auction Desk
+
+# Manual builds create downloadable desktop packages; nothing is deployed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Package on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15, macos-15-intel, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run offline tests
+        run: python -m unittest discover -s tests -v
+      - name: Check dashboard state transitions
+        run: node --test tests/test_ui_state.cjs
+      - name: Validate application assets and presets
+        run: python app.py --self-test
+      - name: Install build dependencies
+        run: python -m pip install -r requirements-build.txt
+      - name: Build and smoke-test native application
+        run: python build.py
+      - name: Collect recipient packages
+        run: python package_share.py
+      - name: Upload portable package
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuctionDesk-${{ matrix.os }}
+          path: |
+            dist/AuctionDesk-*.zip
+            dist/AuctionDesk-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,78 @@
+"""Verify the public artifact boundary without HTTP or browser automation."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build_pages
+
+
+class PagesExportTests(unittest.TestCase):
+    def test_export_has_only_public_assets_and_removes_private_operator_and_car_lists(self):
+        source = (build_pages.ROOT / "presets.json").read_bytes()
+        with tempfile.TemporaryDirectory() as folder:
+            destination = build_pages.build(Path(folder) / "site")
+            self.assertEqual({path.name for path in destination.iterdir()}, set(build_pages.PUBLIC_FILES))
+            bootstrap = json.loads((destination / "bootstrap.json").read_text())
+            self.assertEqual(bootstrap["runtime"], {"version": "1.1.0", "mode": "browser"})
+            self.assertTrue(bootstrap["defaults"]["verifyTls"])
+            for preset in bootstrap["presets"]:
+                self.assertEqual(preset["carIds"], [])
+                self.assertFalse(any(key.lower() in {"cookie", "authorization", "token", "user-agent", "postman-token"} for key in preset["headers"]))
+                if preset["id"] != "live":
+                    self.assertEqual(preset["payload"]["dealer_engine_user"], "")
+            private = json.loads(source)
+            output_text = "\n".join(path.read_text() for path in destination.iterdir())
+            for preset in private:
+                for car_id in preset["carIds"]:
+                    self.assertNotIn(json.dumps(car_id), output_text)
+                identity = preset["payload"].get("dealer_engine_user", "")
+                if "@" in identity:
+                    self.assertNotIn(identity, output_text)
+            self.assertEqual((build_pages.ROOT / "presets.json").read_bytes(), source)
+
+    def test_project_pages_assets_are_relative_and_browser_engine_loads_first(self):
+        with tempfile.TemporaryDirectory() as folder:
+            destination = build_pages.build(Path(folder) / "site")
+            html = (destination / "index.html").read_text()
+            self.assertIn('href="styles.css"', html)
+            self.assertIn('src="browser-api.js"', html)
+            self.assertIn('src="app.js"', html)
+            self.assertLess(html.index('src="browser-api.js"'), html.index('src="app.js"'))
+            self.assertNotIn('href="/', html)
+            self.assertNotIn('src="/', html)
+            self.assertNotIn("__AUCTION_TOKEN__", html)
+            self.assertNotIn("Keep the launcher open", html)
+            self.assertNotIn("launcher", html)
+            self.assertIn('id="load-preset" hidden', html)
+            self.assertIn("Keep this tab open", html)
+            self.assertIn("End session", html)
+            self.assertIn('id="verify-tls" type="checkbox" checked disabled', html)
+            self.assertIn("Your browser always verifies HTTPS", html)
+            for name in ("app.js", "browser-api.js", "styles.css"):
+                self.assertEqual((destination / name).read_bytes(), (build_pages.ROOT / "web" / name).read_bytes())
+
+    def test_rebuild_does_not_delete_unknown_files_or_overwrite_checkout(self):
+        with tempfile.TemporaryDirectory() as folder:
+            destination = build_pages.build(Path(folder) / "site")
+            build_pages.build(destination)
+            private = destination / "do-not-delete.txt"
+            private.write_text("keep")
+            with self.assertRaises(ValueError):
+                build_pages.build(destination)
+            self.assertEqual(private.read_text(), "keep")
+            unrelated = Path(folder) / "other"
+            unrelated.mkdir()
+            (unrelated / "important.txt").write_text("keep")
+            with self.assertRaises(ValueError):
+                build_pages.build(unrelated)
+        for directory in (build_pages.ROOT, build_pages.ROOT / "web", build_pages.ROOT.parent):
+            with self.subTest(directory=directory), self.assertRaises(ValueError):
+                build_pages.build(directory)
+
+
+if __name__ == "__main__":
+    unittest.main()

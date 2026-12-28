@@ -1,0 +1,544 @@
+"use strict";
+
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const token = document.querySelector('meta[name="auction-token"]')?.content || "";
+  const browserApi = typeof globalThis.auctionDeskBrowser?.handle === "function" ? globalThis.auctionDeskBrowser : null;
+  const browserMode = Boolean(browserApi);
+  const connectionStorageKey = browserMode ? "auction-desk.connection.browser.v4" : "auction-desk.connection.v3";
+  const copy = (value) => JSON.parse(JSON.stringify(value));
+  const state = { presets: [], defaults: null, settings: null, type: "live", drafts: {}, runs: [], run: null, activeId: null, reviewed: null, poll: null, polling: false, stopped: false, cancelRequested: new Set(), renderedRun: null, renderedRows: 0 };
+  const names = { live: "Live auction", ocb: "OCB auction", c2d: "Touch & Buy (C2D)" };
+  const typeLabels = { live: "LIVE", ocb: "OCB", c2d: "C2D" };
+  const bidParameterSpecs = [
+    { key: "requestedHb", label: "Requested highest bid", unit: "₹", min: 0 },
+    { key: "requestedC24Quote", label: "Requested C24 quote", unit: "₹", min: 0 },
+    { key: "leadPrice", label: "Lead price", unit: "₹", min: 0 },
+    { key: "dealer_engine_user", label: "Dealer engine user", type: "text" },
+    { key: "requestType", label: "Request type", type: "text" },
+    { key: "requestedC24QuoteStatus", label: "Request status", type: "text" },
+    { key: "device_source", label: "Device source", type: "text" },
+    { key: "ocbAcceptanceProbability", label: "OCB acceptance probability", type: "text", optional: true },
+    { key: "isCustomerOcb", label: "Customer OCB", type: "checkbox" },
+  ];
+  const parameterSpecs = {
+    live: [{ key: "tp", label: "Target price", unit: "₹", min: 0 }, { key: "increaseTimer", label: "Timer increase", unit: "seconds", min: 0 }],
+    ocb: bidParameterSpecs,
+    c2d: bidParameterSpecs,
+  };
+  let toastTimer;
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function notice(id, message, kind) {
+    const node = $(id);
+    node.hidden = !message;
+    node.textContent = message || "";
+    if (kind) node.className = `notice ${kind} compact`;
+  }
+  function toast(message) {
+    clearTimeout(toastTimer);
+    $("toast").textContent = message;
+    $("toast").hidden = false;
+    toastTimer = setTimeout(() => { $("toast").hidden = true; }, 4200);
+  }
+  async function api(path, options = {}) {
+    if (state.stopped) throw new Error(browserMode ? "This browser session has ended. Reload the page to start a new session." : "The launcher has stopped. Open Auction Desk again to start a new session.");
+    let response;
+    try {
+      if (browserMode) response = await browserApi.handle(path, options);
+      else response = await fetch(path, { ...options, headers: { "X-Auction-Token": token, ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers }, cache: "no-store" });
+    } catch (_) {
+      throw new Error(browserMode ? "The browser session could not process this request. Reload the page to start a new session." : "Cannot reach the local launcher. Keep Auction Desk open, then reload this page.");
+    }
+    if (!response.ok) {
+      let message = `Request failed (HTTP ${response.status}).`;
+      try { message = (await response.json()).error || message; } catch (_) { /* Plain HTTP failure. */ }
+      throw new Error(message);
+    }
+    return response;
+  }
+  async function json(path, data) {
+    return (await api(path, data === undefined ? {} : { method: "POST", body: JSON.stringify(data) })).json();
+  }
+  function currentPreset() { return state.presets.find((preset) => preset.id === state.type); }
+  function currentBaseUrl() { return state.type === "live" ? state.settings.baseUrl : state.settings.bidBaseUrl; }
+  function restoreConnectionSettings(defaults) {
+    const settings = { baseUrl: defaults.baseUrl, bidBaseUrl: defaults.bidBaseUrl, verifyTls: browserMode || defaults.verifyTls };
+    const storageKeys = browserMode ? [connectionStorageKey, "auction-desk.connection.v3", "auction-desk.connection.v2"] : [connectionStorageKey, "auction-desk.connection.v2"];
+    for (const storageKey of storageKeys) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey));
+        if (saved && typeof saved.verifyTls === "boolean") {
+          const baseUrl = normalizeOrigin(saved.baseUrl);
+          let bidBaseUrl = normalizeOrigin(saved.bidBaseUrl);
+          // Update the former staging default once; explicit v3 destinations
+          // and custom v2 destinations keep the user's selected origin.
+          if (storageKey === "auction-desk.connection.v2" && bidBaseUrl === "https://auction-service-stage.qac24svc.dev") bidBaseUrl = defaults.bidBaseUrl;
+          return { baseUrl, bidBaseUrl, verifyTls: browserMode || saved.verifyTls };
+        }
+      } catch (_) { /* Invalid or unavailable storage falls back to the previous preferences. */ }
+    }
+    try {
+      const legacy = JSON.parse(localStorage.getItem("auction-desk.connection.v1"));
+      if (legacy && typeof legacy.verifyTls === "boolean") {
+        // The old shared origin belongs only to Live. Bid requests must start
+        // with their new default, even when old staging settings were saved.
+        settings.baseUrl = normalizeOrigin(legacy.baseUrl);
+        settings.verifyTls = browserMode || legacy.verifyTls;
+      }
+    } catch (_) { /* Unavailable or invalid legacy storage leaves the new defaults. */ }
+    return settings;
+  }
+  function seconds(value) { return `${Number(value)} ${Number(value) === 1 ? "second" : "seconds"}`; }
+  function readObject(text, name) {
+    let value;
+    try { value = JSON.parse(text); } catch (_) { throw new Error(`${name} must be valid JSON. Check the advanced request settings.`); }
+    if (!value || Array.isArray(value) || typeof value !== "object") throw new Error(`${name} must be a JSON object.`);
+    return value;
+  }
+  function idInfo() {
+    const tokens = $("car-ids").value.trim().split(/[\s,;]+/).filter(Boolean);
+    const invalid = tokens.filter((value) => !/^[0-9]{1,20}$/.test(value) || /^0+$/.test(value));
+    const ids = tokens.map((value) => value.replace(/^0+(?=\d)/, ""));
+    return { count: new Set(ids).size, duplicates: ids.length - new Set(ids).size, invalid: invalid.length, tokens };
+  }
+  function updateSummary() {
+    if (!state.settings) return;
+    const info = idInfo();
+    $("car-id-count").textContent = `${info.count} ${info.count === 1 ? "car" : "cars"} added`;
+    $("summary-cars").textContent = info.count.toLocaleString();
+    $("summary-delay").textContent = $("delay").value ? seconds($("delay").value) : "—";
+    $("summary-timeout").textContent = $("timeout").value ? seconds($("timeout").value) : "—";
+    const verifyTls = browserMode || state.settings.verifyTls;
+    $("summary-tls").textContent = verifyTls ? "Enabled" : "Disabled";
+    $("summary-tls").className = verifyTls ? "text-success" : "text-danger";
+    $("tls-warning").hidden = verifyTls;
+    const baseUrl = currentBaseUrl();
+    let host = baseUrl;
+    try { host = new URL(host).host; } catch (_) { /* Backend validates before starting. */ }
+    $("summary-host").textContent = host;
+    $("summary-path").textContent = currentPreset()?.endpoint || "";
+    const defaultBaseUrl = currentPreset()?.baseUrl || (state.type === "live" ? state.defaults.baseUrl : state.defaults.bidBaseUrl);
+    $("environment-label").textContent = baseUrl === defaultBaseUrl ? "Staging environment" : "Custom API destination";
+    $("id-notice").hidden = !(info.duplicates || info.invalid);
+    $("id-notice").textContent = info.invalid ? `${info.invalid} invalid ${info.invalid === 1 ? "ID" : "IDs"}. Use positive numbers only.` : `${info.duplicates} duplicate ${info.duplicates === 1 ? "ID will" : "IDs will"} be removed. Each car runs once.`;
+  }
+  function saveDraft() {
+    if (!state.presets.length) return;
+    state.drafts[state.type] = { carIds: $("car-ids").value, payload: $("payload-json").value, headers: $("headers-json").value };
+  }
+  function renderParameters() {
+    const target = $("parameter-fields");
+    target.replaceChildren();
+    let payload;
+    try { payload = readObject($("payload-json").value, "Payload"); } catch (_) { payload = {}; }
+    for (const spec of parameterSpecs[state.type]) {
+      const field = el("div", spec.type === "checkbox" ? "field parameter-toggle" : "field");
+      const label = el("label", "", spec.label);
+      label.htmlFor = `parameter-${spec.key}`;
+      if (spec.unit) label.append(el("span", "unit-label", spec.unit));
+      const input = el("input");
+      input.id = `parameter-${spec.key}`;
+      input.name = spec.key;
+      input.type = spec.type || "number";
+      input.required = !spec.optional && input.type !== "checkbox" && !(browserMode && spec.key === "dealer_engine_user");
+      if (input.type === "checkbox") {
+        input.checked = payload[spec.key] === true;
+      } else if (input.type === "number") {
+        input.min = String(spec.min);
+        input.step = "1";
+        input.value = typeof payload[spec.key] === "number" ? payload[spec.key] : "";
+      } else {
+        input.value = typeof payload[spec.key] === "string" ? payload[spec.key] : "";
+        input.spellcheck = false;
+      }
+      input.addEventListener("input", () => {
+        try {
+          const next = readObject($("payload-json").value, "Payload");
+          next[spec.key] = input.type === "checkbox" ? input.checked : input.type === "number" ? (input.value === "" ? null : Number(input.value)) : input.value;
+          $("payload-json").value = JSON.stringify(next, null, 2);
+          notice("form-error", "");
+        } catch (error) { notice("form-error", error.message); }
+      });
+      if (input.type === "checkbox") {
+        label.replaceChildren(input, el("span", "", spec.label));
+        field.append(label);
+      } else {
+        field.append(label, input);
+      }
+      target.append(field);
+    }
+  }
+  function selectType(type) {
+    if (!state.presets.length || !names[type]) return;
+    saveDraft();
+    state.type = type;
+    const preset = currentPreset();
+    $("load-preset").hidden = !preset.carIds.length;
+    $("load-preset").disabled = !preset.carIds.length;
+    const draft = state.drafts[type];
+    $("car-ids").value = draft?.carIds || "";
+    $("payload-json").value = draft?.payload || JSON.stringify(preset.payload, null, 2);
+    $("headers-json").value = draft?.headers || JSON.stringify(preset.headers, null, 2);
+    for (const card of document.querySelectorAll("[data-type]")) {
+      const selected = card.dataset.type === type;
+      card.classList.toggle("selected", selected);
+      card.setAttribute("aria-pressed", String(selected));
+    }
+    $("summary-type").textContent = names[type];
+    $("summary-type-badge").textContent = typeLabels[type];
+    $("summary-type-badge").className = `summary-type-badge ${type}`;
+    $("summary-operation").textContent = type === "live" ? "Start auction" : "Request bid";
+    renderParameters();
+    updateSummary();
+    notice("form-error", "");
+  }
+  function setView(view, focus = true) {
+    if (!["run", "history", "settings"].includes(view)) view = "run";
+    for (const name of ["run", "history", "settings"]) $("view-" + name).hidden = name !== view;
+    for (const nav of document.querySelectorAll("[data-view]")) {
+      const selected = nav.dataset.view === view;
+      nav.classList.toggle("active", selected);
+      if (selected) nav.setAttribute("aria-current", "page"); else nav.removeAttribute("aria-current");
+    }
+    $("breadcrumb-current").textContent = { run: "Run auction", history: "Run history", settings: "Connection settings" }[view];
+    if (view === "history") refreshHistory().catch((error) => notice("connection-error", error.message));
+    if (view === "settings") fillSettings();
+    if (focus) { $("main-content").focus({ preventScroll: true }); window.scrollTo({ top: 0, behavior: "instant" }); }
+  }
+  function fillSettings() {
+    if (!state.settings) return;
+    $("base-url").value = state.settings.baseUrl;
+    $("bid-base-url").value = state.settings.bidBaseUrl;
+    $("verify-tls").checked = browserMode || state.settings.verifyTls;
+    $("verify-tls").disabled = browserMode;
+    notice("settings-message", "");
+  }
+  function normalizeOrigin(value) {
+    let url;
+    try { url = new URL(value.trim()); } catch (_) { throw new Error("Enter a valid API base URL, including https://."); }
+    if (url.username || url.password || url.search || url.hash || (url.pathname !== "/" && url.pathname !== "")) throw new Error("Use the API origin only, without a path, credentials, query, or fragment.");
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) throw new Error("Use HTTPS for the API. HTTP is available only for local testing.");
+    return url.origin;
+  }
+  function configInput() {
+    const delay = $("delay").value;
+    const timeout = $("timeout").value;
+    if (delay.trim() === "" || !Number.isFinite(Number(delay)) || Number(delay) < 0 || Number(delay) > 60) throw new Error("Request delay must be a number from 0 to 60 seconds.");
+    if (timeout.trim() === "" || !Number.isFinite(Number(timeout)) || Number(timeout) < 1 || Number(timeout) > 120) throw new Error("Request timeout must be a number from 1 to 120 seconds.");
+    for (const input of $("parameter-fields").querySelectorAll("input")) {
+      if (input.type === "number" && (!input.value || !Number.isFinite(Number(input.value)) || Number(input.value) < 0)) throw new Error("Enter a valid, nonnegative value for each numeric auction parameter.");
+      if (input.type === "text" && input.required && !input.value.trim()) throw new Error("Complete each required auction parameter.");
+    }
+    return { type: state.type, carIds: $("car-ids").value, baseUrl: currentBaseUrl(), delaySeconds: Number(delay), timeoutSeconds: Number(timeout), verifyTls: browserMode || state.settings.verifyTls, payload: readObject($("payload-json").value, "Payload"), headers: readObject($("headers-json").value, "Headers") };
+  }
+  async function review(event) {
+    event.preventDefault();
+    notice("form-error", "");
+    const button = $("review-button");
+    button.disabled = true;
+    try {
+      const input = configInput();
+      const preview = await json("/api/preview", input);
+      state.reviewed = copy(input);
+      $("review-intro").textContent = `${preview.name} · ${preview.count} ${preview.count === 1 ? "car" : "cars"} · One request per car`;
+      $("review-url").textContent = preview.requests[0].url;
+      $("preview-car").textContent = `CAR ${preview.carIds[0]}`;
+      $("preview-json").textContent = JSON.stringify(preview.requests[0].payload, null, 2);
+      $("review-ids-list").textContent = preview.carIds.join(", ");
+      $("timestamp-note").hidden = preview.type !== "live";
+      const facts = $("review-facts");
+      facts.replaceChildren();
+      for (const [label, value] of [["Request interval", seconds(preview.delaySeconds)], ["Timeout", seconds(preview.timeoutSeconds)], ["Certificate check", preview.verifyTls ? "Enabled" : "Disabled"]]) {
+        const group = el("div"); group.append(el("dt", "", label), el("dd", "", value)); facts.append(group);
+      }
+      const warnings = [];
+      if (preview.duplicateCount) warnings.push(`${preview.duplicateCount} duplicate ${preview.duplicateCount === 1 ? "ID was" : "IDs were"} removed. Each car will run once.`);
+      if (!preview.verifyTls) warnings.push("Server certificate verification is disabled.");
+      notice("review-warning", warnings.join(" "));
+      notice("review-error", "");
+      $("review-dialog").showModal();
+    } catch (error) { notice("form-error", error.message); }
+    finally { button.disabled = state.stopped; }
+  }
+  function setLaunching(busy) {
+    for (const id of ["dry-run-button", "start-run-button", "review-back"]) $(id).disabled = busy;
+    $("review-dialog").querySelector(".icon-button").disabled = busy;
+  }
+  async function launch(dryRun) {
+    if (!state.reviewed) return;
+    setLaunching(true);
+    notice("review-error", "");
+    try {
+      const run = await json("/api/runs", { ...state.reviewed, dryRun });
+      $("review-dialog").close();
+      state.activeId = run.status === "running" ? run.id : null;
+      showRun(run);
+      beginPolling();
+      try { await refreshHistory(); }
+      catch (error) { notice("connection-error", error.message); }
+      $("results-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+      toast(dryRun ? "Dry run started. No API requests will be sent." : "Auction run started.");
+    } catch (error) { notice("review-error", error.message); }
+    finally { setLaunching(false); }
+  }
+  function resultStatus(status) {
+    return { success: ["success", "HTTP accepted"], error: ["error", "Error"], simulated: ["simulated", "Simulated"] }[status] || ["neutral", status];
+  }
+  function runStatus(run) {
+    if (run.error) return ["error", "Stopped with error"];
+    if (run.status === "running") return ["running", state.cancelRequested.has(run.id) ? "Stopping" : "Running"];
+    if (run.status === "cancelled") return ["cancelled", "Cancelled"];
+    if (run.failed) return ["error", "Completed with errors"];
+    return run.dryRun ? ["simulated", "Dry run complete"] : ["success", "Completed"];
+  }
+  function displayDate(value) {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+  function showDetail(result) {
+    $("detail-title").textContent = `Car ${result.carId}`;
+    const [, label] = resultStatus(result.status);
+    $("detail-summary").textContent = `${label} · ${result.statusCode == null ? "No HTTP response" : `HTTP ${result.statusCode}`} · ${result.elapsedMs} ms · ${displayDate(result.at)}`;
+    $("detail-request").textContent = JSON.stringify(result.request, null, 2);
+    let response = result.response || "No response body.";
+    try { response = JSON.stringify(JSON.parse(response), null, 2); } catch (_) { /* Non-JSON response is displayed as text. */ }
+    $("detail-response").textContent = result.error ? `${result.error}\n\n${response}` : response;
+    $("detail-dialog").showModal();
+  }
+  function appendResult(result) {
+    const row = el("tr");
+    const [kind, label] = resultStatus(result.status);
+    row.append(el("td", "", result.carId));
+    const status = el("td"); status.append(el("span", `status-chip ${kind}`, label)); row.append(status);
+    row.append(el("td", "", result.statusCode == null ? "—" : String(result.statusCode)), el("td", "", `${result.elapsedMs} ms`));
+    const response = el("td", "response-cell", (result.error || result.response || "Empty response").replace(/\s+/g, " ").slice(0, 200));
+    row.append(response);
+    const details = el("td"); const button = el("button", "text-button", "View details"); button.type = "button"; button.setAttribute("aria-label", `View request details for car ${result.carId}`); button.addEventListener("click", () => showDetail(result)); details.append(button); row.append(details);
+    $("results-body").append(row);
+  }
+  function showRun(run) {
+    state.run = run;
+    const [kind, label] = runStatus(run);
+    $("run-state").className = `status-chip ${kind}`;
+    $("run-state").textContent = label;
+    $("run-caption").textContent = `${run.name} · ${run.dryRun ? "Dry run" : "API run"} · Started ${displayDate(run.startedAt)}`;
+    $("run-statistics").hidden = false;
+    $("progress-wrap").hidden = false;
+    $("results-empty").hidden = run.processed > 0;
+    if (!run.processed) { $("results-empty").querySelector("strong").textContent = "Preparing the first request"; $("results-empty").querySelector("p").textContent = run.dryRun ? "Simulating this queue without contacting the API." : "Waiting for the API response. This may take up to the request timeout."; }
+    $("results-table-wrap").hidden = !run.processed;
+    $("run-footnote").hidden = false;
+    $("stat-processed").replaceChildren(document.createTextNode(`${run.processed} `), el("small", "", `/ ${run.total}`));
+    $("stat-success").textContent = run.succeeded;
+    $("stat-error").textContent = run.failed;
+    $("stat-simulated").textContent = run.simulated;
+    $("stat-remaining").textContent = run.remaining;
+    const percentage = run.total ? Math.round(run.processed / run.total * 100) : 0;
+    $("progress-fill").style.width = `${percentage}%`;
+    $("progress-bar").setAttribute("aria-valuenow", String(percentage));
+    $("progress-bar").setAttribute("aria-valuetext", `${run.processed} of ${run.total} cars processed`);
+    let caption = run.status === "running" ? `${run.processed} of ${run.total} cars processed. ${run.dryRun ? "No requests are being sent to the API." : "Requests are sent sequentially."}` : `${run.processed} of ${run.total} cars processed. Finished ${displayDate(run.finishedAt)}.`;
+    if (state.cancelRequested.has(run.id) && run.status === "running") caption = "Stopping queued requests. An in-flight API request may finish before the run stops.";
+    if (run.status === "cancelled") caption = `${run.processed} cars processed; ${run.remaining} queued cars were not sent.`;
+    if (run.error) caption = run.error;
+    $("run-progress-caption").textContent = caption;
+    $("cancel-run").hidden = run.status !== "running";
+    $("cancel-run").disabled = state.cancelRequested.has(run.id);
+    $("export-csv").disabled = false;
+    $("export-json").disabled = false;
+    if (state.renderedRun !== run.id || state.renderedRows > run.results.length) { $("results-body").replaceChildren(); state.renderedRun = run.id; state.renderedRows = 0; }
+    for (const result of run.results.slice(state.renderedRows)) appendResult(result);
+    state.renderedRows = run.results.length;
+  }
+  function renderHistory() {
+    $("history-count").textContent = state.runs.length;
+    $("history-empty").hidden = state.runs.length > 0;
+    $("history-table-wrap").hidden = !state.runs.length;
+    $("history-body").replaceChildren();
+    for (const run of state.runs) {
+      const row = el("tr"); const title = el("td", "history-type", run.name); title.append(el("small", "", run.id.slice(0, 12))); row.append(title, el("td", "", displayDate(run.startedAt)));
+      const mode = el("td"); mode.append(el("span", `status-chip ${run.dryRun ? "simulated" : "neutral"}`, run.dryRun ? "Dry run" : "API run")); row.append(mode, el("td", "", `${run.processed} / ${run.total}`));
+      const [kind, label] = runStatus(run); const status = el("td"); status.append(el("span", `status-chip ${kind}`, label)); row.append(status);
+      const action = el("td"); const button = el("button", "button secondary small", "View run"); button.type = "button"; button.addEventListener("click", async () => { try { showRun(await json(`/api/runs/${run.id}`)); setView("run"); $("results-panel").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (error) { notice("connection-error", error.message); } }); action.append(button); row.append(action);
+      $("history-body").append(row);
+    }
+  }
+  async function refreshHistory() {
+    const data = await json("/api/runs");
+    state.runs = data.runs;
+    state.activeId = state.runs.find((run) => run.status === "running")?.id || null;
+    const displayedRun = state.run && state.runs.find((run) => run.id === state.run.id);
+    if (displayedRun) showRun(displayedRun);
+    renderHistory();
+    return state.runs;
+  }
+  function beginPolling() {
+    if (state.poll) return;
+    state.poll = setInterval(async () => {
+      if (state.polling || state.stopped) return;
+      if (!state.activeId) { clearInterval(state.poll); state.poll = null; return; }
+      state.polling = true;
+      try {
+        const active = await json(`/api/runs/${state.activeId}`);
+        notice("connection-error", "");
+        if (!state.run || state.run.id === active.id) showRun(active);
+        if (active.status !== "running") {
+          state.activeId = null;
+          await refreshHistory();
+          if (state.run?.id !== active.id) toast(`${active.name}: ${runStatus(active)[1].toLowerCase()}.`);
+        } else {
+          state.runs = state.runs.map((run) => run.id === active.id ? active : run);
+          if (!$("view-history").hidden) renderHistory();
+        }
+      } catch (error) { notice("connection-error", error.message); }
+      finally { state.polling = false; }
+    }, 800);
+  }
+  async function cancelRun() {
+    if (!state.run || state.run.status !== "running") return;
+    const runId = state.run.id;
+    $("cancel-run").disabled = true;
+    try { const run = await json(`/api/runs/${runId}/cancel`, {}); state.cancelRequested.add(runId); showRun(run); toast("Stop requested. An in-flight request may still finish."); }
+    catch (error) { notice("connection-error", error.message); $("cancel-run").disabled = false; }
+  }
+  async function exportRun(format) {
+    if (!state.run) return;
+    try {
+      const response = await api(`/api/runs/${state.run.id}/export?format=${format}`);
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = el("a"); anchor.href = url; anchor.download = `auction-${state.run.type}-${state.run.id.slice(0, 12)}.${format}`; document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) { notice("connection-error", error.message); }
+  }
+  function parseCsv(text) {
+    const rows = []; let row = [], value = "", quoted = false;
+    for (let index = 0; index < text.length; index++) {
+      const char = text[index];
+      if (char === '"') { if (quoted && text[index + 1] === '"') { value += '"'; index++; } else quoted = !quoted; }
+      else if (char === "," && !quoted) { row.push(value.trim()); value = ""; }
+      else if ((char === "\n" || char === "\r") && !quoted) { if (char === "\r" && text[index + 1] === "\n") index++; row.push(value.trim()); if (row.some(Boolean)) rows.push(row); row = []; value = ""; }
+      else value += char;
+    }
+    if (quoted) throw new Error("CSV has an unclosed quote. Check the imported file.");
+    row.push(value.trim()); if (row.some(Boolean)) rows.push(row);
+    return rows;
+  }
+  function importedIds(text, isCsv) {
+    text = text.replace(/^\uFEFF/, "").trim();
+    if (!text) throw new Error("This file is empty.");
+    let values;
+    const headerKey = (value) => value.toLowerCase().replace(/[\s_-]/g, "");
+    if (isCsv) {
+      const rows = parseCsv(text);
+      const header = rows[0];
+      const column = header.findIndex((value) => ["carid", "carids"].includes(headerKey(value)));
+      if (column >= 0) values = rows.slice(1).map((row) => row[column] || "").filter(Boolean);
+      else if (rows.every((row) => row.every((value) => !value || /^[0-9]{1,20}$/.test(value)))) values = rows.flat().filter(Boolean);
+      else throw new Error("CSV needs a carId column header, or numeric car IDs only.");
+    } else {
+      values = text.split(/[\s,;]+/).filter(Boolean);
+      if (["carid", "carids"].includes(headerKey(values[0]))) values.shift();
+    }
+    if (!values.length) throw new Error("No car IDs were found in this file.");
+    if (values.length > 1000) throw new Error("Import up to 1,000 car IDs at a time.");
+    if (values.some((value) => !/^[0-9]{1,20}$/.test(value) || /^0+$/.test(value))) throw new Error("The file contains invalid car IDs. Use positive integers only.");
+    return values;
+  }
+  async function importFile(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    notice("form-error", "");
+    try {
+      if (file.size > 1024 * 1024) throw new Error("Choose a text or CSV file smaller than 1 MB.");
+      const ids = importedIds(await file.text(), /\.csv$/i.test(file.name));
+      $("car-ids").value = ids.join(", "); updateSummary(); toast(`Imported ${ids.length} car IDs from ${file.name}.`);
+    } catch (error) { notice("form-error", error.message); }
+    finally { event.target.value = ""; }
+  }
+  async function quitApp() {
+    const active = Boolean(state.activeId);
+    const confirmation = browserMode
+      ? (active ? "End this browser session and stop queued requests? An API request already sent may still complete. Export any results you want to keep first. Session history will be cleared. Reload the page to start again." : "End this browser session? Export any results you want to keep first. Session history will be cleared. Reload the page to start again.")
+      : (active ? "Quit Auction Desk and stop queued requests? An API request already sent may still complete. Export any results you want to keep before quitting." : "Quit Auction Desk? Export any results you want to keep first. Session history will be cleared.");
+    if (!window.confirm(confirmation)) return;
+    try {
+      await json("/api/shutdown", {});
+      state.stopped = true;
+      clearInterval(state.poll); state.poll = null;
+      for (const control of document.querySelectorAll("button,input,textarea")) control.disabled = true;
+      notice("connection-error", browserMode ? "Browser session ended. You can close this tab or reload the page to start a new session. Session history has been cleared." : "Auction Desk has stopped. You can close this tab. Open the launcher again to start a new session.", "info");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (error) { notice("connection-error", error.message); }
+  }
+  function hasRunningBrowserBatch() {
+    if (!browserMode || state.stopped) return false;
+    if (typeof browserApi.hasRunningBatch === "function") return browserApi.hasRunningBatch();
+    const active = state.runs.find((run) => run.id === state.activeId) || (state.run?.id === state.activeId ? state.run : null);
+    return active?.status === "running" && !active.dryRun;
+  }
+  function bindEvents() {
+    if (browserMode) globalThis.addEventListener("beforeunload", (event) => {
+      if (!hasRunningBrowserBatch()) return;
+      event.preventDefault();
+      event.returnValue = "";
+    });
+    for (const card of document.querySelectorAll("[data-type]")) card.addEventListener("click", () => selectType(card.dataset.type));
+    for (const nav of document.querySelectorAll("[data-view]")) nav.addEventListener("click", () => setView(nav.dataset.view));
+    for (const button of document.querySelectorAll("[data-go-run]")) button.addEventListener("click", () => setView("run"));
+    document.querySelector(".brand").addEventListener("click", (event) => { event.preventDefault(); setView("run"); });
+    $("edit-connection").addEventListener("click", () => setView("settings"));
+    $("load-preset").addEventListener("click", () => { if (!currentPreset()?.carIds.length) return; $("car-ids").value = currentPreset().carIds.join(", "); updateSummary(); toast("Supplied car list loaded. Review it before running."); });
+    $("import-button").addEventListener("click", () => $("import-file").click());
+    $("import-file").addEventListener("change", importFile);
+    for (const id of ["car-ids", "delay", "timeout"]) $(id).addEventListener("input", () => { updateSummary(); notice("form-error", ""); });
+    $("payload-json").addEventListener("change", renderParameters);
+    $("reset-payload").addEventListener("click", () => { if (!currentPreset()) return; $("payload-json").value = JSON.stringify(currentPreset().payload, null, 2); $("headers-json").value = JSON.stringify(currentPreset().headers, null, 2); renderParameters(); notice("form-error", ""); toast("Auction parameters and headers reset to the supplied defaults."); });
+    $("auction-form").addEventListener("submit", review);
+    $("dry-run-button").addEventListener("click", () => launch(true));
+    $("start-run-button").addEventListener("click", () => launch(false));
+    $("review-dialog").addEventListener("cancel", (event) => { if ($("start-run-button").disabled) event.preventDefault(); });
+    for (const button of document.querySelectorAll("[data-close-dialog]")) button.addEventListener("click", () => button.closest("dialog").close());
+    $("cancel-run").addEventListener("click", cancelRun);
+    $("export-csv").addEventListener("click", () => exportRun("csv"));
+    $("export-json").addEventListener("click", () => exportRun("json"));
+    $("refresh-history").addEventListener("click", async () => { try { await refreshHistory(); notice("connection-error", ""); beginPolling(); } catch (error) { notice("connection-error", error.message); } });
+    $("settings-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      try {
+        state.settings = { baseUrl: normalizeOrigin($("base-url").value), bidBaseUrl: normalizeOrigin($("bid-base-url").value), verifyTls: browserMode || $("verify-tls").checked };
+        try { localStorage.setItem(connectionStorageKey, JSON.stringify(state.settings)); } catch (_) { /* Privacy mode may block storage; settings still apply for this page. */ }
+        $("base-url").value = state.settings.baseUrl;
+        $("bid-base-url").value = state.settings.bidBaseUrl;
+        if (browserMode) $("verify-tls").checked = true;
+        updateSummary(); notice("settings-message", browserMode ? "Connection saved for new runs in this browser. Keep this tab open while requests run." : "Connection saved for new runs in this launcher session.", "success");
+      } catch (error) { notice("settings-message", error.message, "error"); }
+    });
+    $("reset-connection").addEventListener("click", () => { $("base-url").value = state.defaults.baseUrl; $("bid-base-url").value = state.defaults.bidBaseUrl; $("verify-tls").checked = browserMode || state.defaults.verifyTls; notice("settings-message", "Staging defaults restored. Save connection to apply.", "info"); });
+    $("quit-app").addEventListener("click", quitApp);
+  }
+  async function initialize() {
+    bindEvents();
+    try {
+      const bootstrap = await json("/api/bootstrap");
+      state.presets = bootstrap.presets; state.defaults = bootstrap.defaults;
+      state.settings = restoreConnectionSettings(bootstrap.defaults);
+      $("version-label").textContent = `v${bootstrap.runtime.version}`;
+      $("delay").value = bootstrap.defaults.delaySeconds; $("timeout").value = bootstrap.defaults.timeoutSeconds;
+      for (const preset of state.presets) $(`${preset.id}-preset-count`).textContent = preset.carIds.length ? `${preset.carIds.length} cars in supplied list` : "Enter your car IDs";
+      // Initialize the first draft directly so a blank editor does not replace its template.
+      state.drafts.live = { carIds: "", payload: JSON.stringify(currentPreset().payload, null, 2), headers: JSON.stringify(currentPreset().headers, null, 2) };
+      $("payload-json").value = state.drafts.live.payload; $("headers-json").value = state.drafts.live.headers;
+      selectType("live"); fillSettings();
+      $("review-button").disabled = false;
+      await refreshHistory();
+      if (state.runs.length) showRun(state.runs.find((run) => run.status === "running") || state.runs[0]);
+      if (state.activeId) beginPolling();
+    } catch (error) { notice("connection-error", error.message); }
+  }
+  initialize();
+})();

@@ -1,0 +1,204 @@
+# Auction Desk
+
+A dashboard for Live, OCB, and Touch & Buy (C2D) auctions. Run it entirely in a
+browser through a public static site, or use the standalone desktop application on Mac
+and Windows. This project is independent of the Auction-Service repository.
+
+| Edition | Open it with | Where requests run |
+| --- | --- | --- |
+| Browser | The public dashboard link after publication | The user's browser tab |
+| Desktop | The extracted Mac app or Windows launcher | A bundled local runner on the user's device |
+
+The browser edition needs no installation or local server. Static hosting serves
+the dashboard's static files. Each user's device still needs access to the
+auction API, including the company network or VPN where required.
+
+## Open the browser version
+
+The public source repository is:
+[Tushar-cars24/auction-desk](https://github.com/Tushar-cars24/auction-desk).
+The GitHub Pages deployment target is
+`https://tushar-cars24.github.io/auction-desk/`.
+**Dashboard publication is pending a successful Pages deployment.**
+
+The **Deploy Auction Desk to GitHub Pages** workflow runs offline checks, builds
+the static dashboard, and publishes it on pushes to `main`. It can also be run
+manually from the repository's Actions tab. In **Settings > Pages**, select
+**GitHub Actions** as the publishing source. GitHub documents this setting in its
+[publishing-source guide](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
+
+See [the GitHub Pages guide](docs/github-pages.md) for deployment, local preview,
+API requirements, and troubleshooting. Use the URL reported by a successful
+deployment before sharing the dashboard link.
+
+Choose an auction type, enter car IDs and business values, then select **Review
+requests**. Use **Dry run** to simulate the queue or **Run auction** to send the
+reviewed batch. Public defaults have empty car lists and a blank bid operator
+identity; enter the appropriate values before running an auction.
+
+Keep the browser tab open while a queue is active. Queue and run history are
+held in that tab's memory and are lost on reload or close. Export CSV or JSON to
+keep results. Browser requests always verify TLS and cannot override Cookie or
+User-Agent headers. The API must permit the deployed origin through CORS.
+Read-only staging preflights allowed the tested GitHub Pages origin and JSON
+POST headers; a successful auction POST from the deployed site has not been
+verified. The API's actual responses also need CORS permission for this origin.
+
+## Share and open the desktop version
+
+Send a recipient one complete ZIP from `share/` matching their computer. They do
+not need the source repository, Python, Node.js, Java, Maven, a database, or a
+hosted dashboard. The runtime is included and the computer's existing browser
+displays the interface.
+
+| Computer | Package | After extracting the entire ZIP |
+| --- | --- | --- |
+| Mac with Apple Silicon | `AuctionDesk-macos-arm64.zip` | Open `AuctionDesk.app`. |
+| Windows x64 | `AuctionDesk-windows-x86_64-portable.zip` | Open `AuctionDesk/Start Auction Desk.cmd`. Keep every extracted file and folder together. |
+
+The current Mac package targets Apple Silicon. An Intel Mac package can be built
+on an Intel Mac or with the manual build workflow. Packages are specific to their
+operating system and CPU architecture. Existing installed apps stay on their
+installed version until replaced with a newly built package.
+
+The launcher serves the dashboard only on `127.0.0.1` on the local computer,
+using an available port. Keep it open during use. **Quit app** stops the launcher;
+closing the browser tab alone does not reliably stop it. On Windows, closing the
+console or pressing Ctrl+C also stops it. Desktop history contains the most
+recent 50 runs in the launcher process; export before quitting.
+
+Local packages are unsigned and are not notarized. The operating system may show
+a trust or publisher prompt. Organization-wide distribution can use packages
+signed and, on macOS, notarized through the organization's distribution process.
+The Windows portable package has been assembled and checked on a Mac; native
+execution on a Windows device remains unverified.
+
+## Request behavior
+
+| Type | Default API origin | Endpoint |
+| --- | --- | --- |
+| Live | `https://auction-api-stage.qac24svc.dev` | `/internal/v1/auction` |
+| OCB | `https://auction-api-stage.qac24svc.dev` | `/internal/v1/requestBid` |
+| Touch & Buy (C2D) | `https://auction-api-stage.qac24svc.dev` | `/internal/v1/requestBid` |
+
+OCB and Touch & Buy use the latest supplied ten-field RequestBid format. Each
+selected car replaces the example ID below with a JSON number:
+
+```json
+{
+  "requestedC24Quote": 0,
+  "carId": 123456,
+  "requestType": "pll",
+  "dealer_engine_user": "",
+  "requestedC24QuoteStatus": "Request",
+  "device_source": "visualization_panel",
+  "ocbAcceptanceProbability": "",
+  "requestedHb": 600000,
+  "isCustomerOcb": true,
+  "leadPrice": 5000
+}
+```
+
+The example ID is synthetic. Supply an appropriate operator identity and review
+business values for the selected cars. Public source presets start with empty
+car lists for all three types and blank operator identities for both bid types.
+These defaults also apply to new desktop packages built from this source. The
+static browser build enforces the same empty lists and bid identities in its
+published bootstrap data.
+
+Live keeps its string `carId` and receives a fresh `start_time` from the device's
+clock at dispatch. Queue and result IDs are shown as normalized text. The earlier
+bid fields `dliteHighestBidder`, `isNightAuction`, `utm_source`,
+`skipValidationsList`, and `acceptanceProbability` are absent from the default bid
+body. The original scripts are not required at runtime.
+
+Connection settings provide separate Live and bid origins. Review shows the
+complete destination before dispatch. IDs are validated and deduplicated in input
+order. Requests run sequentially with a default one-second gap and a 30-second
+timeout. There are no automatic retries. **Stop queued requests** prevents later
+cars from being sent; an in-flight request may still finish. After a timeout,
+connection failure, reload, or shutdown, verify the auction's state before
+resubmitting because the API may already have applied the request.
+
+An HTTP 2xx response records HTTP acceptance; inspect the body for the business
+outcome. HTTP 403 and 412 require their response details and, where needed,
+server logs. The dashboard adds no authentication API call or token. Changing the
+request contract or publishing the interface does not establish that every car
+will be accepted. Reviewing requests and running a dry run make no auction calls.
+
+The desktop runner sends a descriptive `AuctionDesk` User-Agent and supports an
+explicit advanced-header override. Its default header corrected an observed
+Cloudflare HTTP 403 with `error code: 1010` for urllib's original signature.
+Desktop TLS verification is enabled by default, with an explicit staging bypass
+available in connection settings. Packaged builds include public CA roots.
+Desktop-only cookie and TLS settings do not apply to the browser edition.
+
+## Work on the source
+
+Run these commands from the standalone project root. Python 3.12 runs the desktop
+application using its standard library:
+
+```sh
+python3 app.py
+python3 app.py --no-browser --port 8765
+python3 app.py --self-test
+```
+
+The default desktop port is selected automatically. `--self-test` checks assets
+and all three dry-run flows without contacting staging. The static browser build
+uses `python3 build_pages.py`; see [the preview guide](docs/github-pages.md#public-defaults-and-local-preview).
+
+Developer checks:
+
+```sh
+python3 -m unittest discover -s tests -v
+node --test tests/test_ui_state.cjs tests/test_browser_api.cjs
+```
+
+Node.js and Python are maintainer tools for checks and builds. Published browser
+users and portable desktop recipients do not need to install them. Automated
+tests use mocked network responses or local mock APIs and do not start auctions.
+
+## Build desktop packages
+
+Only a build machine needs Python and `requirements-build.txt`. Build on each
+target operating system and CPU architecture:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-build.txt
+.venv/bin/python build.py
+```
+
+On Windows, use `python` and `.venv/Scripts/python.exe`. `build.py` checks the
+packaged application with `--self-test` and creates an OS/architecture archive in
+`dist/`. macOS builds a `.app`; native Windows builds a single `AuctionDesk.exe`.
+Linux native builds are also supported. Share the complete archive.
+
+A Mac or Linux build machine can assemble the Windows x64 portable folder with
+the verified official embeddable runtime:
+
+```sh
+.venv/bin/python build_windows_portable.py
+```
+
+The builder downloads the pinned Python runtime, verifies its SHA256, and bundles
+the app, runtime, public CA roots, and licenses. An offline build can pass
+`--runtime-zip /path/to/runtime.zip`. The default output is
+`dist/AuctionDesk-windows-x86_64-portable.zip`; the runtime's source and verified
+hash are retained in `runtime-source.json`.
+
+After building, run `python3 package_share.py` to collect recipient archives,
+launch instructions, and checksums in `share/`.
+
+## Build automation
+
+[Pages deployment](.github/workflows/pages.yml) runs on `main` pushes or manual
+dispatch, checks the code, builds the generated site, and publishes it to GitHub
+Pages after the build passes. It uses GitHub's
+[official Pages deployment flow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
+with scoped job permissions. The workflow sends no auction requests.
+
+[Desktop packaging](.github/workflows/build.yml) remains manual and builds native
+Windows, Apple Silicon Mac, Intel Mac, and Linux archives. Download and share the
+archive inside each workflow artifact. It does not publish the browser site.

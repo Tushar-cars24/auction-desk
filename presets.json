@@ -1,0 +1,71 @@
+[
+  {
+    "id": "live",
+    "name": "Live auction",
+    "baseUrl": "https://auction-api-stage.qac24svc.dev",
+    "endpoint": "/internal/v1/auction",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "payload": {
+      "carId": null,
+      "status": "instant_deal",
+      "utm_source": "dealer_engine",
+      "dealer_engine_user": "dealer",
+      "startAuction": 1,
+      "increaseTimer": 300,
+      "tp": 600000,
+      "skipValidationsList": [
+        "VALIDATE_DUPLICATE_REG_NO"
+      ],
+      "start_time": null
+    },
+    "carIds": []
+  },
+  {
+    "id": "ocb",
+    "name": "OCB auction",
+    "baseUrl": "https://auction-api-stage.qac24svc.dev",
+    "endpoint": "/internal/v1/requestBid",
+    "headers": {
+      "Content-Type": "application/json",
+      "cache-control": "no-cache"
+    },
+    "payload": {
+      "requestedC24Quote": 0,
+      "carId": null,
+      "requestType": "pll",
+      "dealer_engine_user": "",
+      "requestedC24QuoteStatus": "Request",
+      "device_source": "visualization_panel",
+      "ocbAcceptanceProbability": "",
+      "requestedHb": 600000,
+      "isCustomerOcb": true,
+      "leadPrice": 5000
+    },
+    "carIds": []
+  },
+  {
+    "id": "c2d",
+    "name": "Touch & Buy (C2D)",
+    "baseUrl": "https://auction-api-stage.qac24svc.dev",
+    "endpoint": "/internal/v1/requestBid",
+    "headers": {
+      "Content-Type": "application/json",
+      "cache-control": "no-cache"
+    },
+    "payload": {
+      "requestedC24Quote": 0,
+      "carId": null,
+      "requestType": "pll",
+      "dealer_engine_user": "",
+      "requestedC24QuoteStatus": "Request",
+      "device_source": "visualization_panel",
+      "ocbAcceptanceProbability": "",
+      "requestedHb": 600000,
+      "isCustomerOcb": true,
+      "leadPrice": 5000
+    },
+    "carIds": []
+  }
+]

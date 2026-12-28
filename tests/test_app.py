@@ -1,0 +1,104 @@
+"""Exercise the desktop boundary with a local server; never use staging."""
+
+import json
+from pathlib import Path
+import sys
+import threading
+import time
+import unittest
+from urllib import error, request
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from app import DashboardServer, csv_cell
+
+
+class DesktopBoundaryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = DashboardServer()
+        cls.worker = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.worker.start()
+        cls.origin = cls.server.origin
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.worker.join(timeout=2)
+
+    def call(self, path, data=None, token=True, extra_headers=None, raw=None):
+        headers = {"X-Auction-Token": self.server.token} if token else {}
+        if data is not None:
+            raw = json.dumps(data).encode()
+        if raw is not None:
+            headers["Content-Type"] = "application/json"
+        headers.update(extra_headers or {})
+        req = request.Request(self.origin + path, data=raw, headers=headers)
+        try:
+            with request.urlopen(req, timeout=5) as response:
+                return response.status, response.headers, response.read()
+        except error.HTTPError as response:
+            return response.code, response.headers, response.read()
+
+    def test_page_injects_session_and_only_serves_allowlisted_files(self):
+        status, headers, body = self.call("/", token=False)
+        self.assertEqual(status, 200)
+        self.assertIn(self.server.token.encode(), body)
+        self.assertNotIn(b"__AUCTION_TOKEN__", body)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        for path in ("/backend.py", "/presets.json", "/../app.py", "/%2e%2e/app.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path, token=False)[0], 404)
+
+    def test_local_api_requires_token_and_rejects_other_sites(self):
+        self.assertEqual(self.call("/api/bootstrap", token=False)[0], 403)
+        self.assertEqual(self.call("/api/bootstrap", extra_headers={"X-Auction-Token": "\u00e9"})[0], 403)
+        self.assertEqual(self.call("/api/bootstrap", extra_headers={"Origin": "https://other.example"})[0], 403)
+        self.assertEqual(self.call("/api/bootstrap", extra_headers={"Host": "evil.example"})[0], 403)
+        self.assertEqual(self.call("/", token=False, extra_headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
+        status, _, body = self.call("/api/bootstrap")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(json.loads(body)["presets"]), 3)
+
+    def test_invalid_input_stays_a_json_error(self):
+        for raw in (b"[]", b"{", b'{"delaySeconds": NaN}', b"null"):
+            with self.subTest(raw=raw):
+                status, _, body = self.call("/api/preview", raw=raw)
+                self.assertEqual(status, 400)
+                self.assertIn("error", json.loads(body))
+        self.assertEqual(self.call("/api/runs/unknown")[0], 404)
+        self.assertEqual(self.call("/api/preview", data={"type": "live", "carIds": "no"})[0], 400)
+
+    def test_complete_dry_run_flow_and_exports(self):
+        data = {"type": "live", "carIds": "123,123,456", "dryRun": True, "delaySeconds": 0}
+        status, _, body = self.call("/api/preview", data=data)
+        self.assertEqual(status, 200)
+        preview = json.loads(body)
+        self.assertEqual((preview["count"], preview["duplicateCount"]), (2, 1))
+        status, _, body = self.call("/api/runs", data=data)
+        self.assertEqual(status, 201)
+        run = json.loads(body)
+        deadline = time.monotonic() + 3
+        while run["status"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            run = json.loads(self.call("/api/runs/" + run["id"])[2])
+        self.assertEqual(run["simulated"], 2)
+        self.assertEqual(run["succeeded"], 0)
+        self.assertEqual(len(json.loads(self.call("/api/runs")[2])["runs"]), 1)
+        for format_name in ("csv", "json"):
+            status, headers, body = self.call(f"/api/runs/{run['id']}/export?format={format_name}")
+            self.assertEqual(status, 200)
+            self.assertIn("attachment", headers["Content-Disposition"])
+            self.assertIn(b"simulated", body)
+        self.assertEqual(self.call(f"/api/runs/{run['id']}/export?format=html")[0], 400)
+
+    def test_csv_does_not_execute_response_formulas(self):
+        for value in ("=1+1", "+cmd", "-1", "@SUM(A1)", "  =HYPERLINK()", "\t@bad"):
+            self.assertTrue(csv_cell(value).startswith("'"))
+        self.assertEqual(csv_cell("HTTP accepted"), "HTTP accepted")
+
+
+if __name__ == "__main__":
+    unittest.main()

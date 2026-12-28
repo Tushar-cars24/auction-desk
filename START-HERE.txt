@@ -1,0 +1,63 @@
+AUCTION DESK - SHARE AND START
+
+VERSION 1.1.0
+
+PUBLIC BROWSER DASHBOARD
+Deployment target: https://tushar-cars24.github.io/auction-desk/
+Publication is pending a successful GitHub Pages deployment. Confirm the site
+opens before sharing the link. Recipients need only their existing web browser.
+
+Choose Live, OCB, or Touch & Buy. Enter car IDs and review all business values.
+Car lists start empty. OCB and Touch & Buy operator identities also start blank;
+enter the appropriate identity before sending a real bid request.
+
+Select Review requests to inspect the exact destination and body. Dry run
+simulates the queue without contacting the auction API. Run auction sends the
+reviewed batch. Keep the browser tab open while requests are queued. Closing or
+reloading it loses that tab's queue and history. Export CSV or JSON to keep a
+record. A request already sent may still take effect after the tab is closed.
+
+The browser always verifies HTTPS certificates. It manages Cookie and User-Agent
+headers; these cannot be overridden in the browser dashboard. The device still
+needs API access, including company VPN if required. The API must allow the
+site's origin through CORS. Hosting the dashboard does not establish that every
+car will be accepted; inspect each response for the auction's business outcome.
+
+PORTABLE DESKTOP DASHBOARD
+If you have a desktop package, share the entire ZIP matching the computer.
+No Python, Node.js, Java, Maven, or source repository is needed to run it.
+
+MAC WITH APPLE SILICON
+1. Extract AuctionDesk-macos-arm64.zip.
+2. Open AuctionDesk.app.
+
+WINDOWS X64
+1. Extract the ENTIRE AuctionDesk-windows-x86_64-portable.zip.
+2. Inside AuctionDesk, open Start Auction Desk.cmd.
+3. Keep all extracted files, including runtime/ and web/, together.
+
+New desktop packages built from this public source also start with empty car
+lists and blank bid operator identities. Existing installed packages keep their
+installed version and defaults until replaced with a newly built package.
+
+Keep the desktop launcher open during use. Export results before quitting because
+history is held only for the current launcher session. Use Quit app when done.
+When upgrading, export results, quit the old launcher, and open the new package.
+Refreshing a browser tab does not update an already-running desktop launcher.
+
+REQUEST DESTINATIONS
+Live: https://auction-api-stage.qac24svc.dev/internal/v1/auction
+OCB and Touch & Buy:
+https://auction-api-stage.qac24svc.dev/internal/v1/requestBid
+
+Each bid request sends its selected car ID as a JSON number. Live keeps its
+existing string car ID and creates a fresh start time when sending each car.
+Business values remain editable. No token or authentication call is added.
+A readable HTTP 403 or 412 needs its response details or server logs to establish
+the cause. After an uncertain result, check the remote auction before resending;
+requests are not retried automatically.
+
+Desktop packages are unsigned; the operating system may show a publisher prompt.
+The Mac ZIP targets Apple Silicon. Intel Macs need a separate native build.
+The Windows package has been assembled and checked on a Mac; execution on a
+Windows device remains unverified.
