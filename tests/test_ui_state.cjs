@@ -130,9 +130,9 @@ test("history refresh updates the selected active run and its progress", async (
 });
 
 
-const liveBaseUrl = "https://auction-api-stage.qac24svc.dev";
-const bidBaseUrl = "https://auction-api-stage.qac24svc.dev";
-const formerBidBaseUrl = "https://auction-service-stage.qac24svc.dev";
+const liveBaseUrl = "https://auction-service-stage.qac24svc.dev";
+const bidBaseUrl = "https://auction-service-stage.qac24svc.dev";
+const formerBaseUrl = "https://auction-api-stage.qac24svc.dev";
 const defaults = { baseUrl: liveBaseUrl, bidBaseUrl, verifyTls: true };
 const presets = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "presets.json"), "utf8"));
 
@@ -162,9 +162,9 @@ test("configuration and summary use the correct destination for every auction ty
   }
 });
 
-test("legacy shared staging origin never overrides the new bid destination", () => {
+test("legacy shared staging origin migrates Live and leaves bids at the new service destination", () => {
   const harness = dashboardHarness([], { storage: {
-    "auction-desk.connection.v1": JSON.stringify({ baseUrl: liveBaseUrl, verifyTls: false }),
+    "auction-desk.connection.v1": JSON.stringify({ baseUrl: formerBaseUrl, verifyTls: false }),
   } });
   prepareRouting(harness);
   assert.equal(harness.dashboard.state.settings.baseUrl, liveBaseUrl);
@@ -213,7 +213,7 @@ test("invalid stored bid origin falls back without reusing the legacy shared ori
 
 test("v2 former staging default migrates while preserving Live and certificate preferences", () => {
   const harness = dashboardHarness([], { storage: {
-    "auction-desk.connection.v2": JSON.stringify({ baseUrl: "https://custom-live.example/", bidBaseUrl: formerBidBaseUrl + "/", verifyTls: false }),
+    "auction-desk.connection.v2": JSON.stringify({ baseUrl: "https://custom-live.example/", bidBaseUrl: formerBaseUrl + "/", verifyTls: false }),
   } });
   prepareRouting(harness);
   assert.equal(harness.dashboard.state.settings.baseUrl, "https://custom-live.example");
@@ -227,21 +227,21 @@ test("v2 former staging default migrates while preserving Live and certificate p
   }
 });
 
-test("v3 explicit destinations take precedence and may intentionally use the former staging host", () => {
+test("v4 explicit destinations take precedence and may intentionally use the former staging host", () => {
   const harness = dashboardHarness([], { storage: {
-    "auction-desk.connection.v3": JSON.stringify({ baseUrl: "https://v3-live.example/", bidBaseUrl: formerBidBaseUrl, verifyTls: false }),
-    "auction-desk.connection.v2": JSON.stringify({ baseUrl: liveBaseUrl, bidBaseUrl: formerBidBaseUrl, verifyTls: true }),
+    "auction-desk.connection.v4": JSON.stringify({ baseUrl: "https://v4-live.example/", bidBaseUrl: formerBaseUrl, verifyTls: false }),
+    "auction-desk.connection.v2": JSON.stringify({ baseUrl: liveBaseUrl, bidBaseUrl: formerBaseUrl, verifyTls: true }),
   } });
   const settings = harness.dashboard.restoreConnectionSettings(defaults);
-  assert.equal(settings.baseUrl, "https://v3-live.example");
-  assert.equal(settings.bidBaseUrl, formerBidBaseUrl);
+  assert.equal(settings.baseUrl, "https://v4-live.example");
+  assert.equal(settings.bidBaseUrl, formerBaseUrl);
   assert.equal(settings.verifyTls, false);
 });
 
 test("invalid v3 preferences fall back to migrated v2 preferences", () => {
   const harness = dashboardHarness([], { storage: {
     "auction-desk.connection.v3": "not json",
-    "auction-desk.connection.v2": JSON.stringify({ baseUrl: "https://saved-live.example", bidBaseUrl: formerBidBaseUrl, verifyTls: false }),
+    "auction-desk.connection.v2": JSON.stringify({ baseUrl: "https://saved-live.example", bidBaseUrl: formerBaseUrl, verifyTls: false }),
   } });
   const settings = harness.dashboard.restoreConnectionSettings(defaults);
   assert.equal(settings.baseUrl, "https://saved-live.example");
@@ -249,20 +249,20 @@ test("invalid v3 preferences fall back to migrated v2 preferences", () => {
   assert.equal(settings.verifyTls, false);
 });
 
-test("saving connection preferences writes v3 and preserves an explicit custom destination on reload", () => {
+test("saving connection preferences writes v4 and preserves an explicit custom destination on reload", () => {
   const harness = dashboardHarness();
   prepareRouting(harness);
   harness.dashboard.bindEvents();
   harness.dashboard.fillSettings();
   harness.elements.get("base-url").value = "https://saved-live.example/";
-  harness.elements.get("bid-base-url").value = formerBidBaseUrl + "/";
+  harness.elements.get("bid-base-url").value = formerBaseUrl + "/";
   harness.elements.get("verify-tls").checked = false;
   harness.elements.get("settings-form").trigger("submit", { preventDefault() {} });
-  const saved = JSON.parse(harness.storage["auction-desk.connection.v3"]);
-  assert.deepEqual(saved, { baseUrl: "https://saved-live.example", bidBaseUrl: formerBidBaseUrl, verifyTls: false });
+  const saved = JSON.parse(harness.storage["auction-desk.connection.v4"]);
+  assert.deepEqual(saved, { baseUrl: "https://saved-live.example", bidBaseUrl: formerBaseUrl, verifyTls: false });
   assert.equal(harness.storage["auction-desk.connection.v2"], undefined);
   const restored = harness.dashboard.restoreConnectionSettings(defaults);
-  assert.equal(restored.bidBaseUrl, formerBidBaseUrl);
+  assert.equal(restored.bidBaseUrl, formerBaseUrl);
   assert.equal(restored.verifyTls, false);
 });
 
@@ -425,7 +425,7 @@ test("browser processing and ended-session errors give browser recovery instruct
 
 test("browser TLS stays enabled across default and every saved-preference generation", () => {
   const saved = { baseUrl: "https://custom-live.example", bidBaseUrl: "https://custom-bids.example", verifyTls: false };
-  for (const key of [null, "auction-desk.connection.v1", "auction-desk.connection.v2", "auction-desk.connection.v3", "auction-desk.connection.browser.v4"]) {
+  for (const key of [null, "auction-desk.connection.v1", "auction-desk.connection.v2", "auction-desk.connection.v3", "auction-desk.connection.v4", "auction-desk.connection.browser.v4", "auction-desk.connection.browser.v5"]) {
     const harness = browserHarness({ storage: key ? { [key]: JSON.stringify(saved) } : {} });
     const browserDefaults = { ...defaults, verifyTls: false };
     prepareRouting(harness);
@@ -454,7 +454,7 @@ test("browser settings save and reset force TLS and keep desktop preferences sep
   harness.elements.get("bid-base-url").value = "https://browser-bids.example";
   harness.elements.get("verify-tls").checked = false;
   harness.elements.get("settings-form").trigger("submit", { preventDefault() {} });
-  assert.deepEqual(JSON.parse(harness.storage["auction-desk.connection.browser.v4"]), {
+  assert.deepEqual(JSON.parse(harness.storage["auction-desk.connection.browser.v5"]), {
     baseUrl: "https://browser-live.example", bidBaseUrl: "https://browser-bids.example", verifyTls: true,
   });
   assert.equal(harness.storage["auction-desk.connection.v3"], desktopPreferences);
@@ -569,4 +569,114 @@ test("canceling End session leaves the browser queue and API untouched", async (
   await harness.dashboard.quitApp();
   assert.equal(harness.browserCalls.length, 0);
   assert.equal(harness.dashboard.state.stopped, false);
+});
+
+test("legacy saved API defaults migrate both origin fields to the service host for all three workflows", () => {
+  for (const browser of [false, true]) {
+    const keys = ["auction-desk.connection.v1", "auction-desk.connection.v2", "auction-desk.connection.v3"];
+    if (browser) keys.push("auction-desk.connection.browser.v4");
+    for (const key of keys) {
+      const options = { storage: { [key]: JSON.stringify({
+        baseUrl: "https://AUCTION-API-STAGE.qac24svc.dev:443/", bidBaseUrl: formerBaseUrl + "/", verifyTls: false,
+      }) } };
+      const harness = browser ? browserHarness(options) : dashboardHarness([], options);
+      prepareRouting(harness);
+      assert.equal(harness.dashboard.state.settings.baseUrl, liveBaseUrl, key);
+      assert.equal(harness.dashboard.state.settings.bidBaseUrl, bidBaseUrl, key);
+      assert.equal(harness.dashboard.state.settings.verifyTls, browser, key);
+      for (const [type, endpoint] of [["live", "/internal/v1/auction"], ["ocb", "/internal/v1/requestBid"], ["c2d", "/internal/v1/requestBid"]]) {
+        harness.dashboard.state.type = type;
+        assert.equal(harness.dashboard.configInput().baseUrl, "https://auction-service-stage.qac24svc.dev");
+        harness.dashboard.updateSummary();
+        assert.equal(harness.elements.get("summary-host").textContent, "auction-service-stage.qac24svc.dev");
+        assert.equal(harness.elements.get("summary-path").textContent, endpoint);
+        assert.equal(harness.elements.get("environment-label").textContent, "Staging environment");
+      }
+    }
+  }
+});
+
+test("legacy migration updates Live and bid defaults independently while preserving custom origins", () => {
+  for (const browser of [false, true]) {
+    const key = browser ? "auction-desk.connection.browser.v4" : "auction-desk.connection.v3";
+    for (const [baseUrl, savedBidBaseUrl, expectedLive, expectedBid] of [
+      [formerBaseUrl, "https://custom-bids.example/", liveBaseUrl, "https://custom-bids.example"],
+      ["https://custom-live.example/", formerBaseUrl, "https://custom-live.example", bidBaseUrl],
+    ]) {
+      const options = { storage: { [key]: JSON.stringify({ baseUrl, bidBaseUrl: savedBidBaseUrl, verifyTls: true }) } };
+      const harness = browser ? browserHarness(options) : dashboardHarness([], options);
+      const settings = harness.dashboard.restoreConnectionSettings(defaults);
+      assert.equal(settings.baseUrl, expectedLive);
+      assert.equal(settings.bidBaseUrl, expectedBid);
+    }
+  }
+});
+
+test("current browser and desktop preferences preserve an intentional API-host override in both fields", () => {
+  for (const browser of [false, true]) {
+    const currentKey = browser ? "auction-desk.connection.browser.v5" : "auction-desk.connection.v4";
+    const legacyKey = browser ? "auction-desk.connection.browser.v4" : "auction-desk.connection.v3";
+    const options = { storage: {
+      [currentKey]: JSON.stringify({ baseUrl: formerBaseUrl + "/", bidBaseUrl: formerBaseUrl, verifyTls: false }),
+      [legacyKey]: JSON.stringify({ baseUrl: liveBaseUrl, bidBaseUrl, verifyTls: true }),
+    } };
+    const harness = browser ? browserHarness(options) : dashboardHarness([], options);
+    prepareRouting(harness);
+    assert.equal(harness.dashboard.state.settings.baseUrl, formerBaseUrl);
+    assert.equal(harness.dashboard.state.settings.bidBaseUrl, formerBaseUrl);
+    for (const type of ["live", "ocb", "c2d"]) {
+      harness.dashboard.state.type = type;
+      assert.equal(harness.dashboard.configInput().baseUrl, formerBaseUrl);
+      harness.dashboard.updateSummary();
+      assert.equal(harness.elements.get("environment-label").textContent, "Custom API destination");
+    }
+  }
+});
+
+test("browser preferences take priority while desktop v4 fallback retains explicit destinations", () => {
+  const desktop = JSON.stringify({ baseUrl: formerBaseUrl, bidBaseUrl: formerBaseUrl, verifyTls: false });
+  const browser = JSON.stringify({ baseUrl: "https://browser-live.example", bidBaseUrl: "https://browser-bids.example", verifyTls: true });
+  const preferred = browserHarness({ storage: { "auction-desk.connection.browser.v4": browser, "auction-desk.connection.v4": desktop } });
+  const preferredSettings = preferred.dashboard.restoreConnectionSettings(defaults);
+  assert.equal(preferredSettings.baseUrl, "https://browser-live.example");
+  assert.equal(preferredSettings.bidBaseUrl, "https://browser-bids.example");
+  const fallback = browserHarness({ storage: { "auction-desk.connection.v4": desktop } });
+  const fallbackSettings = fallback.dashboard.restoreConnectionSettings(defaults);
+  assert.equal(fallbackSettings.baseUrl, formerBaseUrl);
+  assert.equal(fallbackSettings.bidBaseUrl, formerBaseUrl);
+  assert.equal(fallbackSettings.verifyTls, true);
+});
+
+test("invalid current preferences fall back to legacy records and migrate both defaults", () => {
+  for (const browser of [false, true]) {
+    const currentKey = browser ? "auction-desk.connection.browser.v5" : "auction-desk.connection.v4";
+    const legacyKey = browser ? "auction-desk.connection.browser.v4" : "auction-desk.connection.v3";
+    const options = { storage: {
+      [currentKey]: JSON.stringify({ baseUrl: "https://invalid.example/path", bidBaseUrl: formerBaseUrl, verifyTls: true }),
+      [legacyKey]: JSON.stringify({ baseUrl: formerBaseUrl, bidBaseUrl: formerBaseUrl, verifyTls: false }),
+    } };
+    const harness = browser ? browserHarness(options) : dashboardHarness([], options);
+    const settings = harness.dashboard.restoreConnectionSettings(defaults);
+    assert.equal(settings.baseUrl, liveBaseUrl);
+    assert.equal(settings.bidBaseUrl, bidBaseUrl);
+    assert.equal(settings.verifyTls, browser);
+  }
+});
+
+test("saving a deliberate API-host override uses current keys and survives reload in both modes", () => {
+  for (const browser of [false, true]) {
+    const harness = browser ? browserHarness() : dashboardHarness();
+    prepareRouting(harness);
+    harness.dashboard.bindEvents();
+    harness.dashboard.fillSettings();
+    harness.elements.get("base-url").value = formerBaseUrl + "/";
+    harness.elements.get("bid-base-url").value = formerBaseUrl + "/";
+    harness.elements.get("verify-tls").checked = false;
+    harness.elements.get("settings-form").trigger("submit", { preventDefault() {} });
+    const key = browser ? "auction-desk.connection.browser.v5" : "auction-desk.connection.v4";
+    assert.deepEqual(JSON.parse(harness.storage[key]), { baseUrl: formerBaseUrl, bidBaseUrl: formerBaseUrl, verifyTls: browser });
+    const restored = harness.dashboard.restoreConnectionSettings(defaults);
+    assert.equal(restored.baseUrl, formerBaseUrl);
+    assert.equal(restored.bidBaseUrl, formerBaseUrl);
+  }
 });

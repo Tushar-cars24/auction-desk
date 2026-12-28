@@ -1,6 +1,14 @@
 AUCTION DESK - SHARE AND START
 
-VERSION 1.1.0
+VERSION 1.1.1
+
+SERVICE HOST UPDATE
+All three types now use https://auction-service-stage.qac24svc.dev with their
+existing internal endpoint paths. Finish any active queue and export results,
+then hard reload the browser dashboard: Command+Shift+R on Mac or Ctrl+Shift+R
+on Windows. Check the sidebar shows v1.1.1 and Review requests shows this host.
+Saved settings using the old auction-api-stage.qac24svc.dev default migrate to
+the service host. Custom origins remain available in Connection settings.
 
 PUBLIC BROWSER DASHBOARD
 Dashboard: https://tushar-cars24.github.io/auction-desk/
@@ -46,9 +54,9 @@ When upgrading, export results, quit the old launcher, and open the new package.
 Refreshing a browser tab does not update an already-running desktop launcher.
 
 REQUEST DESTINATIONS
-Live: https://auction-api-stage.qac24svc.dev/internal/v1/auction
+Live: https://auction-service-stage.qac24svc.dev/internal/v1/auction
 OCB and Touch & Buy:
-https://auction-api-stage.qac24svc.dev/internal/v1/requestBid
+https://auction-service-stage.qac24svc.dev/internal/v1/requestBid
 
 Each bid request sends its selected car ID as a JSON number. Live keeps its
 existing string car ID and creates a fresh start time when sending each car.

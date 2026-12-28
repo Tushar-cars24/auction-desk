@@ -10,7 +10,7 @@ const { AuctionDeskBrowserAPI } = require("../web/browser-api.js");
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-const origin = "https://auction-api-stage.qac24svc.dev";
+const origin = "https://auction-service-stage.qac24svc.dev";
 const presets = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "presets.json"), "utf8"));
 for (const preset of presets) {
   preset.carIds = [];
@@ -19,7 +19,7 @@ for (const preset of presets) {
 const bootstrap = {
   presets,
   defaults: { baseUrl: origin, bidBaseUrl: origin, verifyTls: true, delaySeconds: 1, timeoutSeconds: 30 },
-  runtime: { mode: "browser", version: "1.1.0" },
+  runtime: { mode: "browser", version: "1.1.1" },
 };
 const bidBody = {
   requestedC24Quote: 0, carId: 123, requestType: "pll",

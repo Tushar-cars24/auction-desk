@@ -33,6 +33,15 @@ manually from the repository's Actions tab. In **Settings > Pages**, select
 See [the GitHub Pages guide](docs/github-pages.md) for deployment, local preview,
 API requirements, and troubleshooting.
 
+Version 1.1.1 uses `https://auction-service-stage.qac24svc.dev` for all three
+auction types and retains the `/internal/v1/auction` and
+`/internal/v1/requestBid` paths. To update an existing browser tab, finish the
+active queue and export results, then hard reload with Command+Shift+R on Mac or
+Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.1.1** and Review
+requests shows the service host. Saved settings that use the old
+`auction-api-stage.qac24svc.dev` default migrate to the new default; custom
+origins remain available in Connection settings.
+
 Choose an auction type, enter car IDs and business values, then select **Review
 requests**. Use **Dry run** to simulate the queue or **Run auction** to send the
 reviewed batch. Public defaults have empty car lists and a blank bid operator
@@ -79,9 +88,9 @@ execution on a Windows device remains unverified.
 
 | Type | Default API origin | Endpoint |
 | --- | --- | --- |
-| Live | `https://auction-api-stage.qac24svc.dev` | `/internal/v1/auction` |
-| OCB | `https://auction-api-stage.qac24svc.dev` | `/internal/v1/requestBid` |
-| Touch & Buy (C2D) | `https://auction-api-stage.qac24svc.dev` | `/internal/v1/requestBid` |
+| Live | `https://auction-service-stage.qac24svc.dev` | `/internal/v1/auction` |
+| OCB | `https://auction-service-stage.qac24svc.dev` | `/internal/v1/requestBid` |
+| Touch & Buy (C2D) | `https://auction-service-stage.qac24svc.dev` | `/internal/v1/requestBid` |
 
 OCB and Touch & Buy use the latest supplied ten-field RequestBid format. Each
 selected car replaces the example ID below with a JSON number:

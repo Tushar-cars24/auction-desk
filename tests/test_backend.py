@@ -114,21 +114,21 @@ class AuctionServiceTests(unittest.TestCase):
         for kind in ("ocb", "c2d"):
             self.assertEqual(presets[kind]["payload"], BID_PAYLOAD)
             self.assertEqual(presets[kind]["endpoint"], "/internal/v1/requestBid")
-            self.assertEqual(presets[kind]["baseUrl"], "https://auction-api-stage.qac24svc.dev")
+            self.assertEqual(presets[kind]["baseUrl"], "https://auction-service-stage.qac24svc.dev")
             self.assertEqual(presets[kind]["headers"], {
                 "Content-Type": "application/json", "cache-control": "no-cache",
             })
         self.assertEqual(presets["live"]["endpoint"], "/internal/v1/auction")
-        self.assertEqual(presets["live"]["baseUrl"], "https://auction-api-stage.qac24svc.dev")
+        self.assertEqual(presets["live"]["baseUrl"], "https://auction-service-stage.qac24svc.dev")
         self.assertEqual(presets["live"]["headers"], {"Content-Type": "application/json"})
         self.assertEqual([presets[kind]["carIds"] for kind in ("live", "ocb", "c2d")], [[], [], []])
         self.assertTrue(data["defaults"]["verifyTls"])
 
     def test_default_routes_use_latest_bid_destination_without_browser_metadata(self):
         expected = {
-            "live": "https://auction-api-stage.qac24svc.dev/internal/v1/auction",
-            "ocb": "https://auction-api-stage.qac24svc.dev/internal/v1/requestBid",
-            "c2d": "https://auction-api-stage.qac24svc.dev/internal/v1/requestBid",
+            "live": "https://auction-service-stage.qac24svc.dev/internal/v1/auction",
+            "ocb": "https://auction-service-stage.qac24svc.dev/internal/v1/requestBid",
+            "c2d": "https://auction-service-stage.qac24svc.dev/internal/v1/requestBid",
         }
         with mock.patch.object(backend.request, "build_opener", side_effect=AssertionError("Preview must not authenticate or send requests")) as opener:
             for kind, url in expected.items():
@@ -146,8 +146,8 @@ class AuctionServiceTests(unittest.TestCase):
                         })
         opener.assert_not_called()
         defaults = self.service.bootstrap()["defaults"]
-        self.assertEqual(defaults["baseUrl"], "https://auction-api-stage.qac24svc.dev")
-        self.assertEqual(defaults["bidBaseUrl"], "https://auction-api-stage.qac24svc.dev")
+        self.assertEqual(defaults["baseUrl"], "https://auction-service-stage.qac24svc.dev")
+        self.assertEqual(defaults["bidBaseUrl"], "https://auction-service-stage.qac24svc.dev")
 
     def test_each_auction_posts_expected_payload_to_fixed_endpoint(self):
         for kind, template, path in (

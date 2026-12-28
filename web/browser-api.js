@@ -164,7 +164,7 @@
     async bootstrap() {
       const data = clone(await this._ready);
       data.defaults.verifyTls = true;
-      data.runtime = { ...data.runtime, mode: "browser", version: data.runtime?.version || "1.1.0" };
+      data.runtime = { ...data.runtime, mode: "browser", version: data.runtime?.version || "1.1.1" };
       return data;
     }
 

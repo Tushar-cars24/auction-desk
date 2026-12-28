@@ -7,14 +7,22 @@
   "hostingProvider": "GitHub Pages",
   "githubPages": {
     "buildType": "workflow",
-    "deploymentRunId": 52397659729,
-    "deploymentCommit": "3e5cd1a",
     "publicAccessVerified": true
   },
   "verification": {
     "httpStatus": 200,
     "allRequiredAssetsMatchTestedBuild": true,
-    "automatedTestsPassed": 80,
-    "auctionRequestsSent": false
-  }
+    "automatedTestsPassed": 86,
+    "auctionRequestsSent": false,
+    "routing": {
+      "baseUrl": "https://auction-service-stage.qac24svc.dev",
+      "livePath": "/internal/v1/auction",
+      "bidPath": "/internal/v1/requestBid",
+      "readOnlyGetStatus": 405,
+      "allowedMethod": "POST",
+      "browserPreflightStatus": 204
+    }
+  },
+  "applicationVersion": "1.1.1",
+  "defaultApiBaseUrl": "https://auction-service-stage.qac24svc.dev"
 }

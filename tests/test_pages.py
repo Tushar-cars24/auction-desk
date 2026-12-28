@@ -17,9 +17,13 @@ class PagesExportTests(unittest.TestCase):
             destination = build_pages.build(Path(folder) / "site")
             self.assertEqual({path.name for path in destination.iterdir()}, set(build_pages.PUBLIC_FILES))
             bootstrap = json.loads((destination / "bootstrap.json").read_text())
-            self.assertEqual(bootstrap["runtime"], {"version": "1.1.0", "mode": "browser"})
+            self.assertEqual(bootstrap["runtime"], {"version": "1.1.1", "mode": "browser"})
             self.assertTrue(bootstrap["defaults"]["verifyTls"])
+            self.assertEqual(bootstrap["defaults"]["baseUrl"], "https://auction-service-stage.qac24svc.dev")
+            self.assertEqual(bootstrap["defaults"]["bidBaseUrl"], "https://auction-service-stage.qac24svc.dev")
             for preset in bootstrap["presets"]:
+                self.assertEqual(preset["baseUrl"], "https://auction-service-stage.qac24svc.dev")
+                self.assertEqual(preset["endpoint"], "/internal/v1/auction" if preset["id"] == "live" else "/internal/v1/requestBid")
                 self.assertEqual(preset["carIds"], [])
                 self.assertFalse(any(key.lower() in {"cookie", "authorization", "token", "user-agent", "postman-token"} for key in preset["headers"]))
                 if preset["id"] != "live":

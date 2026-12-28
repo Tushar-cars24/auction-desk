@@ -21,9 +21,9 @@ from urllib.parse import urlsplit, urlunsplit
 import uuid
 
 
-BASE_URL = "https://auction-api-stage.qac24svc.dev"
-BID_BASE_URL = "https://auction-api-stage.qac24svc.dev"
-APP_VERSION = "1.1.0"
+BASE_URL = "https://auction-service-stage.qac24svc.dev"
+BID_BASE_URL = BASE_URL
+APP_VERSION = "1.1.1"
 USER_AGENT = f"AuctionDesk/{APP_VERSION}"
 MAX_CARS = 1000
 MAX_RESPONSE_BYTES = 256 * 1024
@@ -126,7 +126,7 @@ class AuctionService:
         if not parsed.hostname or parsed.username is not None or parsed.password is not None:
             raise ValueError("The API base URL needs a host and cannot include credentials.")
         if parsed.path or parsed.query or parsed.fragment:
-            raise ValueError("Use only the API origin, such as https://auction-api-stage.qac24svc.dev.")
+            raise ValueError("Use only the API origin, such as https://auction-service-stage.qac24svc.dev.")
         if parsed.scheme != "https":
             if parsed.scheme != "http" or parsed.hostname.lower() not in {"localhost", "127.0.0.1", "::1"}:
                 raise ValueError("Use HTTPS for the API. HTTP is allowed only for local testing.")

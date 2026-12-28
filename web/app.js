@@ -5,7 +5,7 @@
   const token = document.querySelector('meta[name="auction-token"]')?.content || "";
   const browserApi = typeof globalThis.auctionDeskBrowser?.handle === "function" ? globalThis.auctionDeskBrowser : null;
   const browserMode = Boolean(browserApi);
-  const connectionStorageKey = browserMode ? "auction-desk.connection.browser.v4" : "auction-desk.connection.v3";
+  const connectionStorageKey = browserMode ? "auction-desk.connection.browser.v5" : "auction-desk.connection.v4";
   const copy = (value) => JSON.parse(JSON.stringify(value));
   const state = { presets: [], defaults: null, settings: null, type: "live", drafts: {}, runs: [], run: null, activeId: null, reviewed: null, poll: null, polling: false, stopped: false, cancelRequested: new Set(), renderedRun: null, renderedRows: 0 };
   const names = { live: "Live auction", ocb: "OCB auction", c2d: "Touch & Buy (C2D)" };
@@ -69,16 +69,21 @@
   function currentBaseUrl() { return state.type === "live" ? state.settings.baseUrl : state.settings.bidBaseUrl; }
   function restoreConnectionSettings(defaults) {
     const settings = { baseUrl: defaults.baseUrl, bidBaseUrl: defaults.bidBaseUrl, verifyTls: browserMode || defaults.verifyTls };
-    const storageKeys = browserMode ? [connectionStorageKey, "auction-desk.connection.v3", "auction-desk.connection.v2"] : [connectionStorageKey, "auction-desk.connection.v2"];
-    for (const storageKey of storageKeys) {
+    const storageKeys = browserMode
+      ? [[connectionStorageKey, false], ["auction-desk.connection.browser.v4", true], ["auction-desk.connection.v4", false], ["auction-desk.connection.v3", true], ["auction-desk.connection.v2", true]]
+      : [[connectionStorageKey, false], ["auction-desk.connection.v3", true], ["auction-desk.connection.v2", true]];
+    for (const [storageKey, migrateDefaults] of storageKeys) {
       try {
         const saved = JSON.parse(localStorage.getItem(storageKey));
         if (saved && typeof saved.verifyTls === "boolean") {
-          const baseUrl = normalizeOrigin(saved.baseUrl);
+          let baseUrl = normalizeOrigin(saved.baseUrl);
           let bidBaseUrl = normalizeOrigin(saved.bidBaseUrl);
-          // Update the former staging default once; explicit v3 destinations
-          // and custom v2 destinations keep the user's selected origin.
-          if (storageKey === "auction-desk.connection.v2" && bidBaseUrl === "https://auction-service-stage.qac24svc.dev") bidBaseUrl = defaults.bidBaseUrl;
+          // Replace the former default in legacy preferences. Current keys
+          // preserve explicit destinations, including a deliberate override.
+          if (migrateDefaults) {
+            if (baseUrl === "https://auction-api-stage.qac24svc.dev") baseUrl = defaults.baseUrl;
+            if (bidBaseUrl === "https://auction-api-stage.qac24svc.dev") bidBaseUrl = defaults.bidBaseUrl;
+          }
           return { baseUrl, bidBaseUrl, verifyTls: browserMode || saved.verifyTls };
         }
       } catch (_) { /* Invalid or unavailable storage falls back to the previous preferences. */ }
@@ -88,7 +93,8 @@
       if (legacy && typeof legacy.verifyTls === "boolean") {
         // The old shared origin belongs only to Live. Bid requests must start
         // with their new default, even when old staging settings were saved.
-        settings.baseUrl = normalizeOrigin(legacy.baseUrl);
+        const baseUrl = normalizeOrigin(legacy.baseUrl);
+        settings.baseUrl = baseUrl === "https://auction-api-stage.qac24svc.dev" ? defaults.baseUrl : baseUrl;
         settings.verifyTls = browserMode || legacy.verifyTls;
       }
     } catch (_) { /* Unavailable or invalid legacy storage leaves the new defaults. */ }
