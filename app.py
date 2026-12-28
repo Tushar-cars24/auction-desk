@@ -32,13 +32,25 @@ def csv_cell(value):
 def export_csv(run):
     output = io.StringIO(newline="")
     writer = csv.writer(output)
-    writer.writerow(["Run ID", "Auction type", "Dry run", "Car ID", "Result", "HTTP status", "Elapsed ms", "Time", "Response", "Error"])
+    workflow = run.get("config", {}).get("workflow", "auction_only")
+    chained = workflow != "auction_only"
+    columns = ["Run ID", "Auction type"]
+    if chained:
+        columns.extend(["Workflow", "Step"])
+    columns.extend(["Dry run", "Car ID", "Result", "HTTP status", "Elapsed ms", "Time", "Response", "Error"])
+    writer.writerow(columns)
     for result in run["results"]:
-        writer.writerow([csv_cell(value) for value in [
-            run["id"], run["type"], run["dryRun"], result["carId"],
-            result["status"], result.get("statusCode"), result.get("elapsedMs"),
-            result.get("at"), result.get("response"), result.get("error"),
-        ]])
+        rows = result.get("steps", []) if chained else [result]
+        for item in rows:
+            values = [run["id"], run["type"]]
+            if chained:
+                values.extend([workflow, item["step"]])
+            values.extend([
+                run["dryRun"], result["carId"], item["status"],
+                item.get("statusCode"), item.get("elapsedMs"), item.get("at"),
+                item.get("response"), item.get("error"),
+            ])
+            writer.writerow([csv_cell(value) for value in values])
     return ("\ufeff" + output.getvalue()).encode("utf-8")
 
 

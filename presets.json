@@ -20,7 +20,19 @@
       ],
       "start_time": null
     },
-    "carIds": []
+    "carIds": [],
+    "bidPayload": {
+      "carId": null,
+      "auctionType": "",
+      "bidAmount": 540000,
+      "highestBidder": false,
+      "isMaxBid": false,
+      "isParticipated": false,
+      "oneClickBuy": true,
+      "tokenNo": "",
+      "applyHighestBidDnpLogic": true,
+      "utm_source": "android"
+    }
   },
   {
     "id": "ocb",
@@ -43,7 +55,19 @@
       "isCustomerOcb": true,
       "leadPrice": 5000
     },
-    "carIds": []
+    "carIds": [],
+    "bidPayload": {
+      "carId": null,
+      "auctionType": "",
+      "bidAmount": 540000,
+      "highestBidder": false,
+      "isMaxBid": false,
+      "isParticipated": false,
+      "oneClickBuy": true,
+      "tokenNo": "",
+      "applyHighestBidDnpLogic": true,
+      "utm_source": "android"
+    }
   },
   {
     "id": "c2d",
@@ -66,6 +90,18 @@
       "isCustomerOcb": true,
       "leadPrice": 5000
     },
-    "carIds": []
+    "carIds": [],
+    "bidPayload": {
+      "carId": null,
+      "auctionType": "",
+      "bidAmount": 540000,
+      "highestBidder": false,
+      "isMaxBid": false,
+      "isParticipated": false,
+      "oneClickBuy": true,
+      "tokenNo": "",
+      "applyHighestBidDnpLogic": true,
+      "utm_source": "android"
+    }
   }
 ]

@@ -1,5 +1,7 @@
 """Exercise the desktop boundary with a local server; never use staging."""
 
+import csv
+import io
 import json
 from pathlib import Path
 import sys
@@ -10,7 +12,7 @@ from urllib import error, request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from app import DashboardServer, csv_cell
+from app import DashboardServer, csv_cell, export_csv
 
 
 class DesktopBoundaryTests(unittest.TestCase):
@@ -98,6 +100,66 @@ class DesktopBoundaryTests(unittest.TestCase):
         for value in ("=1+1", "+cmd", "-1", "@SUM(A1)", "  =HYPERLINK()", "\t@bad"):
             self.assertTrue(csv_cell(value).startswith("'"))
         self.assertEqual(csv_cell("HTTP accepted"), "HTTP accepted")
+
+    def test_workflow_preview_dry_run_and_exports_redact_credentials(self):
+        secret = "sample-private-bid-credential"
+        device = "sample-private-device"
+        data = {
+            "type": "live", "carIds": ["123"], "workflow": "auction_bid_over",
+            "dryRun": True, "delaySeconds": 0, "stepDelaySeconds": 0,
+            "bid": {"token": "Bearer " + secret, "deviceId": device},
+        }
+        status, _, body = self.call("/api/preview", data=data)
+        self.assertEqual(status, 200)
+        self.assertNotIn(secret.encode(), body)
+        self.assertNotIn(device.encode(), body)
+        plan = json.loads(body)["requests"][0]["steps"]
+        self.assertEqual([step["step"] for step in plan], ["auction", "bid", "over"])
+        self.assertTrue(plan[1]["url"].endswith("/v1/bid"))
+        self.assertTrue(plan[2]["url"].endswith("/v1/auction/trigger/over"))
+        status, _, body = self.call("/api/runs", data=data)
+        self.assertEqual(status, 201)
+        run = json.loads(body)
+        deadline = time.monotonic() + 3
+        while run["status"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            run = json.loads(self.call("/api/runs/" + run["id"])[2])
+        self.assertEqual(run["simulated"], 1)
+        self.assertEqual([step["status"] for step in run["results"][0]["steps"]], ["simulated"] * 3)
+        for format_name in ("json", "csv"):
+            status, _, body = self.call(f"/api/runs/{run['id']}/export?format={format_name}")
+            self.assertEqual(status, 200)
+            self.assertNotIn(secret.encode(), body)
+            self.assertNotIn(device.encode(), body)
+            if format_name == "csv":
+                rows = list(csv.DictReader(io.StringIO(body.decode("utf-8-sig"))))
+                self.assertEqual([row["Step"] for row in rows], ["auction", "bid", "over"])
+                self.assertTrue(all(row["Workflow"] == "auction_bid_over" for row in rows))
+
+    def test_workflow_missing_bid_token_is_rejected_before_any_run_is_created(self):
+        before = len(json.loads(self.call("/api/runs")[2])["runs"])
+        status, _, body = self.call("/api/runs", data={
+            "type": "live", "carIds": ["123"], "workflow": "auction_bid_over",
+            "bid": {"token": ""}, "delaySeconds": 0, "stepDelaySeconds": 0,
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("token", json.loads(body)["error"].lower())
+        self.assertEqual(len(json.loads(self.call("/api/runs")[2])["runs"]), before)
+
+    def test_workflow_csv_keeps_skipped_steps_and_escapes_response_formulas(self):
+        run = {
+            "id": "example-run", "type": "live", "dryRun": False,
+            "config": {"workflow": "auction_bid_over"},
+            "results": [{"carId": "123", "steps": [
+                {"step": "auction", "status": "success", "statusCode": 200, "response": "started"},
+                {"step": "bid", "status": "error", "statusCode": 200, "response": "=unsafe-formula"},
+                {"step": "over", "status": "skipped", "error": "Earlier step failed"},
+            ]}],
+        }
+        rows = list(csv.DictReader(io.StringIO(export_csv(run).decode("utf-8-sig"))))
+        self.assertEqual([row["Step"] for row in rows], ["auction", "bid", "over"])
+        self.assertEqual(rows[1]["Response"], "'=unsafe-formula")
+        self.assertEqual(rows[2]["Result"], "skipped")
 
 
 if __name__ == "__main__":

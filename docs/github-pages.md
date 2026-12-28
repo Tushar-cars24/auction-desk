@@ -14,7 +14,7 @@ succeeded. Public HTTPS checks returned HTTP 200 for the dashboard and all
 required static assets, which matched the tested build. This verifies the
 published interface; a successful auction POST remains unverified.
 
-## Version 1.1.2 bid route update
+## Version 1.2.0 bid route update
 
 All three auction types default to `https://auction-service-stage.qac24svc.dev`.
 OCB and Touch & Buy now use `/v1/requestBid`. Live keeps its existing
@@ -28,7 +28,7 @@ OCB and Touch & Buy now use `/v1/requestBid`. Live keeps its existing
 
 After the updated deployment succeeds, finish any active queue and export its
 results before hard reloading the dashboard. Use Command+Shift+R on Mac or
-Ctrl+Shift+R on Windows, check for **v1.1.2** in the sidebar, and inspect the full
+Ctrl+Shift+R on Windows, check for **v1.2.0** in the sidebar, and inspect the full
 URL in Review requests. Saved `auction-api-stage.qac24svc.dev` defaults migrate
 to the service host. Custom origins remain available in Connection settings.
 Existing desktop installations need a newly built package to update their
@@ -88,8 +88,9 @@ the auction's state before resubmitting after an uncertain outcome.
 Queue and run history live in the current tab's memory. Export CSV or JSON before
 closing or reloading. Each tab and device runs independently; GitHub Pages does
 not provide a shared queue, scheduler, or durable run database. Requests run one
-car at a time and are never retried automatically. An HTTP 2xx response records
-HTTP acceptance; inspect the response body for the auction's business outcome.
+car at a time and are never retried automatically. Auction-only mode records
+HTTP acceptance; chained workflows also require the application acknowledgements
+documented in the workflow guide before sending the next step.
 
 ## API access from a browser
 
@@ -99,11 +100,10 @@ access. The user's device still needs any required VPN and a valid certificate
 chain for the API.
 
 Cross-origin calls require the API to allow the deployed site's origin, `POST`,
-and the request headers through CORS. Earlier read-only staging preflight checks
-returned HTTP 204 for the tested Pages origin and JSON request headers on the
-routes checked. Those checks do not establish CORS permission or auction POST
-acceptance for the revised `/v1/requestBid` route. No auction POST was used to
-verify a successful auction from the deployed site. The actual response,
+and the request headers through CORS. Read-only staging preflight checks returned
+HTTP 204 for the Pages origin on the auction, request-bid, bid, and mark-over
+routes, including the supplied bid headers. No live auction, bid, or mark-over
+POST was sent to verify business execution during this update. The actual response,
 including error responses, must also include appropriate CORS headers for the
 browser to read it.
 
@@ -147,3 +147,11 @@ requirements for maintainers; users of the published dashboard need only a
 browser. A local preview has a different origin from the hosted site, so its API
 CORS result may differ. The generated `site/` directory is ignored by Git and is
 rebuilt by the publishing workflow.
+
+## Auction, bid, and mark-over workflows
+
+The three-mode workflow selector is available for each auction type. The entire
+sequence runs in the current tab, one car at a time. See
+[the workflow guide](workflows.md) for request contracts, session-only bid
+credentials, strict success acknowledgement checks, cancellation, and exports.
+The publishing workflow never receives the operator's runtime token.

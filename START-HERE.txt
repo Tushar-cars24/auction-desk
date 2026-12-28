@@ -1,13 +1,13 @@
 AUCTION DESK - SHARE AND START
 
-VERSION 1.1.2
+VERSION 1.2.0
 
-BID ROUTE UPDATE
+WORKFLOW AND ROUTE UPDATE
 All three types use https://auction-service-stage.qac24svc.dev. Live keeps
 /internal/v1/auction; OCB and Touch & Buy now use /v1/requestBid.
 Finish any active queue and export results,
 then hard reload the browser dashboard: Command+Shift+R on Mac or Ctrl+Shift+R
-on Windows. Check the sidebar shows v1.1.2 and Review requests shows this host.
+on Windows. Check the sidebar shows v1.2.0 and Review requests shows this host.
 Saved settings using the old auction-api-stage.qac24svc.dev default migrate to
 the service host. Custom origins remain available in Connection settings.
 
@@ -16,12 +16,25 @@ Dashboard: https://tushar-cars24.github.io/auction-desk/
 Published and verified on 29 December 2026.
 Recipients need only their existing web browser.
 
+Each auction type has three workflow choices:
+1. Only run auction.
+2. Run auction and place bid.
+3. Run auction, place bid and mark over.
+
+Bid workflows need a positive bid amount and your current bid token. Paste it
+into Bid token; Device ID is optional. No credential is included in this site.
+Real runs require the token before starting any auction; dry runs do not.
+The review lists every step. Each later step requires a confirmed successful
+response from the preceding step. Failed steps cause later steps to be skipped.
+Stop queued requests also prevents later steps; a request in flight can finish.
+Keep this tab open, and use View details to inspect the per-step results.
+
 Choose Live, OCB, or Touch & Buy. Enter car IDs and review all business values.
 Car lists start empty. OCB and Touch & Buy operator identities also start blank;
 enter the appropriate identity before sending a real bid request.
 
 Select Review requests to inspect the exact destination and body. Dry run
-simulates the queue without contacting the auction API. Run auction sends the
+simulates the queue without contacting the auction API. Run workflow sends the
 reviewed batch. Keep the browser tab open while requests are queued. Closing or
 reloading it loses that tab's queue and history. Export CSV or JSON to keep a
 record. A request already sent may still take effect after the tab is closed.

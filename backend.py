@@ -23,8 +23,15 @@ import uuid
 
 BASE_URL = "https://auction-service-stage.qac24svc.dev"
 BID_BASE_URL = BASE_URL
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.2.0"
 USER_AGENT = f"AuctionDesk/{APP_VERSION}"
+WORKFLOWS = {
+    "auction_only": ("Auction only", ("auction",)),
+    "auction_bid": ("Auction + bid", ("auction", "bid")),
+    "auction_bid_over": ("Auction + bid + trigger over", ("auction", "bid", "over")),
+}
+STEP_LABELS = {"auction": "Auction", "bid": "Place bid", "over": "Trigger auction over"}
+REDACTED = "[REDACTED]"
 MAX_CARS = 1000
 MAX_RESPONSE_BYTES = 256 * 1024
 MAX_RETAINED_RUNS = 50
@@ -48,6 +55,54 @@ def _finite_number(value):
         return False
 
 
+def _sensitive_key(key):
+    key = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    return "token" in key or "cookie" in key or key in {"auth", "authorization", "deviceid", "xdeviceid"}
+
+
+def _secret_values(value):
+    """Find credentials before normalization, including ignored tokenNo values."""
+    found = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if _sensitive_key(key) and isinstance(item, str) and item:
+                found.add(item)
+                if item.lower().startswith("bearer ") and item[7:].strip():
+                    found.add(item[7:].strip())
+            found.update(_secret_values(item))
+    elif isinstance(value, list):
+        for item in value:
+            found.update(_secret_values(item))
+    return found
+
+
+def _redact(value, secrets=()):
+    """Sanitize before storage, so exports/history never need raw credentials."""
+    if isinstance(value, dict):
+        return {key: REDACTED if _sensitive_key(key) else _redact(item, secrets)
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact(item, secrets) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact(item, secrets) for item in value)
+    if isinstance(value, str):
+        # API response text may itself contain nested JSON credential fields.
+        stripped = value.lstrip()
+        if stripped.startswith(("{", "[")):
+            try:
+                parsed = json.loads(value)
+                sanitized = _redact(parsed, secrets)
+                if parsed != sanitized:
+                    value = json.dumps(sanitized, ensure_ascii=True)
+            except (ValueError, TypeError, RecursionError):
+                pass
+        for secret in sorted(secrets, key=len, reverse=True):
+            if secret:
+                value = value.replace(secret, REDACTED)
+        return value
+    return copy.deepcopy(value)
+
+
 class _NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Starting an auction is a mutation: never replay a POST at another URL.
@@ -61,6 +116,8 @@ class AuctionService:
         self._by_type = {preset["id"]: preset for preset in self._presets}
         self._runs = {}
         self._cancellations = {}
+        self._executionConfigs = {}
+        self._runSecrets = {}
         self._lock = threading.RLock()
         self._closed = False
 
@@ -71,6 +128,7 @@ class AuctionService:
                 "baseUrl": BASE_URL,
                 "bidBaseUrl": BID_BASE_URL,
                 "delaySeconds": 1,
+                "stepDelaySeconds": 1,
                 "timeoutSeconds": 30,
                 "verifyTls": True,
             },
@@ -104,7 +162,7 @@ class AuctionService:
                 raise ValueError("Every car ID must be a positive integer.")
             value = str(value).strip()
             if not re.fullmatch(r"[0-9]{1,20}", value) or int(value) <= 0:
-                raise ValueError(f"Invalid car ID: {value[:40]!r}. Use positive integers only.")
+                raise ValueError("Invalid car ID. Use positive integers only.")
             value = str(int(value))
             if value not in seen:
                 seen.add(value)
@@ -211,7 +269,28 @@ class AuctionService:
             "payload": payload,
         }
 
-    def preview(self, data):
+    @staticmethod
+    def _credential(value, name, required=False, bearer=False):
+        if not isinstance(value, str):
+            raise ValueError(f"{name} must be text.")
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError(f"{name} cannot contain control characters.")
+        value = value.strip()
+        if bearer:
+            value = re.sub(r"^Bearer(?: +|$)", "", value, count=1, flags=re.IGNORECASE).strip()
+            if value and (not value.isascii() or any(char.isspace() for char in value)):
+                raise ValueError(f"{name} must be a single token with an optional Bearer prefix.")
+        try:
+            value.encode("latin-1")
+        except UnicodeEncodeError as exc:
+            raise ValueError(f"{name} contains unsupported characters.") from exc
+        if len(value) > 16384:
+            raise ValueError(f"{name} is too long.")
+        if required and not value:
+            raise ValueError("Enter the bid bearer token before starting this workflow.")
+        return value
+
+    def _normalize(self, data, require_token=False):
         if not isinstance(data, dict):
             raise ValueError("Request body must be a JSON object.")
         type_id = data.get("type")
@@ -222,29 +301,83 @@ class AuctionService:
         verify_tls = data.get("verifyTls", True)
         if not isinstance(verify_tls, bool):
             raise ValueError("verifyTls must be true or false.")
+        workflow = data.get("workflow", "auction_only")
+        if not isinstance(workflow, str) or workflow not in WORKFLOWS:
+            raise ValueError("Choose auction only, auction + bid, or auction + bid + trigger over.")
         config = {
             "type": type_id,
             "name": preset["name"],
             "endpoint": preset["endpoint"],
             "count": len(car_ids),
             "duplicateCount": duplicate_count,
+            "workflow": workflow,
+            "workflowLabel": WORKFLOWS[workflow][0],
             "carIds": car_ids,
             "baseUrl": self._base_url(data.get("baseUrl", preset["baseUrl"])),
             "delaySeconds": self._number(data.get("delaySeconds", 1), "Request delay", 0, 60),
+            "stepDelaySeconds": self._number(data.get("stepDelaySeconds", 1), "Step delay", 0, 60),
             "timeoutSeconds": self._number(data.get("timeoutSeconds", 30), "Timeout", 1, 120),
             "verifyTls": verify_tls,
             "headers": self._headers(data.get("headers", preset["headers"])),
             "payload": self._payload(data.get("payload", preset["payload"]), preset["payload"]),
         }
-        config["requests"] = [self._request_for(config, car_id) for car_id in car_ids]
+        if workflow != "auction_only":
+            bid = data.get("bid", {})
+            if not isinstance(bid, dict):
+                raise ValueError("Bid settings must be a JSON object.")
+            template = preset["bidPayload"]
+            config["bid"] = {
+                "token": self._credential(bid.get("token", ""), "Bid bearer token", required=require_token, bearer=True),
+                "deviceId": self._credential(bid.get("deviceId", ""), "Bid device ID"),
+                "payload": self._payload(bid.get("payload", template), template),
+            }
+            if config["bid"]["payload"]["bidAmount"] <= 0:
+                raise ValueError("Bid amount must be greater than zero before starting this workflow.")
         return config
 
+    def _step_request(self, config, car_id, step):
+        if step == "auction":
+            return self._request_for(config, car_id)
+        if step == "bid":
+            bid = config["bid"]
+            payload = copy.deepcopy(bid["payload"])
+            payload["carId"] = int(car_id)
+            payload["tokenNo"] = bid["token"]
+            headers = {
+                "Accept": "application/json, text/plain, */*",
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + bid["token"],
+                "utm_source": "android",
+                "versionCode": "472",
+                "deviceTimeZone": "Asia/Calcutta",
+                "startTime": datetime.now().astimezone().strftime("%a %b %d %Y %H:%M:%S GMT%z"),
+            }
+            if bid["deviceId"]:
+                headers["X-Device-Id"] = bid["deviceId"]
+            return {"carId": car_id, "url": config["baseUrl"] + "/v1/bid",
+                    "headers": self._headers(headers), "payload": payload}
+        return {"carId": car_id, "url": config["baseUrl"] + "/v1/auction/trigger/over",
+                "headers": self._headers({"Content-Type": "application/json"}), "payload": {"carId": int(car_id)}}
+
+    def preview(self, data):
+        config = self._normalize(data)
+        secrets = _secret_values(data) | _secret_values(config)
+        requests = []
+        for car_id in config["carIds"]:
+            first = self._request_for(config, car_id)
+            first["steps"] = [dict(self._step_request(config, car_id, step), step=step, label=STEP_LABELS[step])
+                              for step in WORKFLOWS[config["workflow"]][1]]
+            requests.append(first)
+        return _redact(dict(config, requests=requests), secrets)
+
     def start(self, data):
-        config = self.preview(data)
-        config.pop("requests")
+        if not isinstance(data, dict):
+            raise ValueError("Request body must be a JSON object.")
         dry_run = data.get("dryRun", False)
         if not isinstance(dry_run, bool):
             raise ValueError("dryRun must be true or false.")
+        config = self._normalize(data, require_token=not dry_run)
+        secrets = _secret_values(data) | _secret_values(config)
         with self._lock:
             if self._closed:
                 raise RuntimeError("The dashboard is shutting down.")
@@ -254,11 +387,15 @@ class AuctionService:
                 oldest = next(iter(self._runs))
                 self._runs.pop(oldest)
                 self._cancellations.pop(oldest, None)
+                self._executionConfigs.pop(oldest, None)
+                self._runSecrets.pop(oldest, None)
             run_id = uuid.uuid4().hex
             run = {
                 "id": run_id,
                 "type": config["type"],
                 "name": config["name"],
+                "workflow": config["workflow"],
+                "workflowLabel": config["workflowLabel"],
                 "status": "running",
                 "dryRun": dry_run,
                 "startedAt": _now(),
@@ -270,9 +407,11 @@ class AuctionService:
                 "simulated": 0,
                 "remaining": config["count"],
                 "results": [],
-                "config": config,
+                "config": _redact(config, secrets),
             }
             self._runs[run_id] = run
+            self._executionConfigs[run_id] = config
+            self._runSecrets[run_id] = secrets
             cancel_event = threading.Event()
             self._cancellations[run_id] = cancel_event
             worker = threading.Thread(target=self._execute, args=(run_id, cancel_event), daemon=True)
@@ -347,34 +486,112 @@ class AuctionService:
         except Exception as exc:
             return None, "", f"{type(exc).__name__}: {exc}. Delivery outcome may be unknown; verify before retrying."
 
+    @staticmethod
+    def _confirmed_step(config, step, status, response, message):
+        """Only source-proven acknowledgements unlock later mutations."""
+        if message is not None:
+            return False, message
+        if status is None or not 200 <= status < 300:
+            return False, f"{STEP_LABELS[step]} was not accepted by HTTP."
+        # Preserve the original single-request runner's HTTP acceptance semantics.
+        if config["workflow"] == "auction_only":
+            return True, None
+        try:
+            body = json.loads(response)
+        except (ValueError, TypeError):
+            return False, f"{STEP_LABELS[step]} response did not contain a confirmed acknowledgement."
+        if step == "over":
+            return (True, None) if body is True else (False, "Trigger auction over response was not literal true.")
+        if not isinstance(body, dict):
+            return False, f"{STEP_LABELS[step]} response did not contain a confirmed acknowledgement."
+        detail = body.get("detail")
+        # A success-looking detail must not override a failure envelope.
+        for envelope in (body, detail if isinstance(detail, dict) else {}):
+            if envelope.get("success") is False or envelope.get("isSuccess") is False:
+                return False, f"{STEP_LABELS[step]} response reported failure."
+            if any(envelope.get(key) not in (None, False, "", [], {}) for key in ("error", "errors")):
+                return False, f"{STEP_LABELS[step]} response reported an error."
+            envelope_status = envelope.get("status")
+            if (_finite_number(envelope_status) and envelope_status >= 400) or (
+                    isinstance(envelope_status, str) and envelope_status.lower() in {"error", "failed", "failure"}):
+                return False, f"{STEP_LABELS[step]} response reported failure."
+        if not isinstance(detail, dict):
+            return False, f"{STEP_LABELS[step]} response did not include the required detail acknowledgement."
+        if step == "bid":
+            return (True, None) if detail.get("bidSuccess") is True else (
+                False, "Bid response did not confirm detail.bidSuccess=true.")
+        auction_id = detail.get("auctionId")
+        valid_id = (isinstance(auction_id, int) and not isinstance(auction_id, bool) and auction_id > 0) or (
+            isinstance(auction_id, str) and re.fullmatch(r"[0-9]+", auction_id) is not None
+            and any(digit != "0" for digit in auction_id))
+        if body.get("status") != 201 or not valid_id:
+            return False, "Auction response did not confirm status=201 and a positive detail.auctionId."
+        if config["type"] == "live" and detail.get("success") is not True:
+            return False, "Live auction response did not confirm detail.success=true."
+        return True, None
+
+    def _car_steps(self, config, car_id, cancel_event, dry_run, secrets):
+        results = []
+        blocked_reason = None
+        cancelled = False
+        for position, step in enumerate(WORKFLOWS[config["workflow"]][1]):
+            request_data = self._step_request(config, car_id, step)
+            started = time.monotonic()
+            if cancel_event.is_set():
+                cancelled = True
+                blocked_reason = "Cancelled before this step; no API call sent."
+            if blocked_reason:
+                status, response, message, result_status = None, "", blocked_reason, "skipped"
+            elif dry_run:
+                status, response, message, result_status = (
+                    None, "Dry run: request prepared; no API call sent.", None, "simulated")
+            else:
+                try:
+                    status, response, message = self._send(request_data, config)
+                    confirmed, message = self._confirmed_step(config, step, status, response, message)
+                except Exception as exc:
+                    # In particular, don't let an exception echoing a credential
+                    # escape into the runner error or abort unrelated cars.
+                    status, response, message, confirmed = (
+                        None, "", f"{type(exc).__name__}: {exc}. Delivery outcome may be unknown; verify before retrying.", False)
+                result_status = "success" if confirmed else "error"
+                if not confirmed:
+                    blocked_reason = f"Skipped because {STEP_LABELS[step].lower()} was not confirmed."
+            results.append(_redact({
+                "step": step, "label": STEP_LABELS[step], "status": result_status,
+                "statusCode": status, "elapsedMs": round((time.monotonic() - started) * 1000),
+                "request": {key: value for key, value in request_data.items() if key != "carId"},
+                "response": response, "error": message, "at": _now(),
+            }, secrets))
+            if position < len(WORKFLOWS[config["workflow"]][1]) - 1 and not blocked_reason:
+                cancel_event.wait(config["stepDelaySeconds"])
+        return results, cancelled
+
     def _execute(self, run_id, cancel_event):
         with self._lock:
             run = self._runs[run_id]
-            config = copy.deepcopy(run["config"])
+            config = self._executionConfigs[run_id]
+            secrets = self._runSecrets[run_id]
             dry_run = run["dryRun"]
         try:
             for index, car_id in enumerate(config["carIds"], 1):
                 if cancel_event.is_set():
                     break
-                request_data = self._request_for(config, car_id)
                 started = time.monotonic()
-                if dry_run:
-                    status, response, message = None, "Dry run: request prepared; no API call sent.", None
-                    result_status = "simulated"
-                else:
-                    status, response, message = self._send(request_data, config)
-                    result_status = "success" if status is not None and 200 <= status < 300 and message is None else "error"
+                steps, cancelled = self._car_steps(config, car_id, cancel_event, dry_run, secrets)
+                complete = all(step["status"] in {"success", "simulated"} for step in steps)
+                result_status = ("simulated" if dry_run else "success") if complete else "error"
+                last_attempt = next((step for step in reversed(steps) if step["status"] != "skipped"), steps[0])
+                failure = next((step["error"] for step in steps if step["status"] in {"error", "skipped"}), None)
                 result = {
-                    "index": index,
-                    "carId": car_id,
-                    "status": result_status,
-                    "statusCode": status,
+                    "index": index, "carId": car_id, "status": result_status,
+                    "statusCode": last_attempt["statusCode"],
                     "elapsedMs": round((time.monotonic() - started) * 1000),
-                    "request": {key: value for key, value in request_data.items() if key != "carId"},
-                    "response": response,
-                    "error": message,
-                    "at": _now(),
+                    "request": steps[0]["request"], "response": last_attempt["response"],
+                    "error": failure, "at": _now(), "steps": steps,
                 }
+                if cancelled:
+                    result["cancelled"] = True
                 with self._lock:
                     run["results"].append(result)
                     run["processed"] += 1
@@ -383,10 +600,11 @@ class AuctionService:
                 if index < len(config["carIds"]) and cancel_event.wait(config["delaySeconds"]):
                     break
         except Exception as exc:
-            # Keep a worker failure visible instead of leaving the batch forever running.
             with self._lock:
-                run["error"] = f"Runner stopped: {type(exc).__name__}: {exc}"
+                run["error"] = _redact(f"Runner stopped: {type(exc).__name__}: {exc}", secrets)
         finally:
             with self._lock:
                 run["status"] = "cancelled" if cancel_event.is_set() else "completed"
                 run["finishedAt"] = _now()
+                self._executionConfigs.pop(run_id, None)
+                self._runSecrets.pop(run_id, None)

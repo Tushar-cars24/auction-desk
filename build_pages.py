@@ -44,6 +44,9 @@ def build(output=None):
     for preset in bootstrap["presets"]:
         preset["carIds"] = []
         preset["headers"] = {"Content-Type": "application/json"}
+        if "bidPayload" in preset:
+            preset["bidPayload"]["carId"] = None
+            preset["bidPayload"]["tokenNo"] = ""
         if preset["id"] != "live":
             preset["headers"]["cache-control"] = "no-cache"
             preset["payload"]["dealer_engine_user"] = ""

@@ -178,6 +178,25 @@ test("numeric bid IDs cannot silently lose precision, while Live string IDs stay
   assert.equal((await api.preview(config({ carIds: ["000456"] }))).requests[0].payload.carId, 456);
 });
 
+test("both Live chains reject imprecise numeric IDs before any request while auction-only preserves the exact string", async () => {
+  const unsafeId = "9007199254740993";
+  const seen = [];
+  const api = create(async (_url, options) => { seen.push(JSON.parse(options.body)); return new Response("accepted"); });
+  for (const workflow of ["auction_bid", "auction_bid_over"]) {
+    const response = await call(api, "/api/runs", config({ type: "live", workflow, carIds: [unsafeId], bid: { token: "test-id-validation-credential" } }));
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /safe integers/);
+    assert.equal(seen.length, 0);
+    assert.equal(api.listRuns().length, 0);
+  }
+  const started = await api.start(config({ type: "live", workflow: "auction_only", carIds: [unsafeId] }));
+  const run = await complete(api, started.id);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].carId, unsafeId);
+  assert.equal(typeof seen[0].carId, "string");
+  assert.equal(run.succeeded, 1);
+});
+
 test("dispatch stays sequential through HTTP failures and never retries or follows redirects", async () => {
   const seen = [];
   let active = 0;
@@ -361,4 +380,420 @@ test("unknown routes and missing runs return structured errors, not remote reque
     assert.equal(typeof (await response.json()).error, "string");
   }
   assert.equal((await api.handle("https://external.example.test/api/runs")).status, 400);
+});
+
+const sessionToken = "test-session-bid-credential";
+const deviceSecret = "test-session-device-identifier";
+const bidTemplate = {
+  carId: null, auctionType: "", bidAmount: 540000, highestBidder: false,
+  isMaxBid: false, isParticipated: false, oneClickBuy: true, tokenNo: "",
+  applyHighestBidDnpLogic: true, utm_source: "android",
+};
+const chain = (extra = {}) => config({
+  workflow: "auction_bid_over", stepDelaySeconds: 0,
+  bid: { token: sessionToken, deviceId: deviceSecret, payload: clone(bidTemplate) },
+  ...extra,
+});
+function acceptedStep(url) {
+  if (url.endsWith("/v1/bid")) return new Response(JSON.stringify({ status: 200, detail: { bidSuccess: true } }));
+  if (url.endsWith("/v1/auction/trigger/over")) return new Response("true");
+  const detail = { auctionId: "8080" };
+  if (url.endsWith("/internal/v1/auction")) detail.success = true;
+  return new Response(JSON.stringify({ status: 201, detail }), { status: 201 });
+}
+const assertNoSecrets = (value, extra = []) => {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  for (const secret of [sessionToken, deviceSecret, ...extra]) assert.equal(text.includes(secret), false, `Exposed test credential in public data`);
+};
+
+test("workflow previews expose all selected stages with credentials redacted and legacy auction fields intact", async () => {
+  const api = create();
+  for (const workflow of ["auction_only", "auction_bid", "auction_bid_over"]) {
+    const preview = await api.preview(chain({ workflow }));
+    assert.equal(preview.workflow, workflow);
+    assert.equal(typeof preview.workflowLabel, "string");
+    assert.equal(preview.stepDelaySeconds, 0);
+    assert.equal(preview.requests.length, 2);
+    const expected = workflow === "auction_only" ? ["auction"] : workflow === "auction_bid" ? ["auction", "bid"] : ["auction", "bid", "over"];
+    assert.deepEqual(preview.requests[0].steps.map((step) => step.step), expected);
+    assert.equal(preview.requests[0].url, preview.requests[0].steps[0].url);
+    assert.deepEqual(preview.requests[0].payload, preview.requests[0].steps[0].payload);
+    assertNoSecrets(preview);
+    if (workflow !== "auction_only") {
+      assert.equal(preview.bid.token, "[REDACTED]");
+      assert.equal(preview.requests[0].steps[1].headers.Authorization, "[REDACTED]");
+      assert.equal(preview.requests[0].steps[1].headers["X-Device-Id"], "[REDACTED]");
+      assert.equal(preview.requests[0].steps[1].payload.tokenNo, "[REDACTED]");
+    }
+  }
+});
+
+test("all auction types execute auction then bid then over for each car with exact bid headers and payload", async () => {
+  for (const type of ["live", "ocb", "c2d"]) {
+    const seen = [];
+    const destination = "https://custom-auction.example.test";
+    const api = create(async (url, options) => { seen.push({ url, options, payload: JSON.parse(options.body) }); return acceptedStep(url); });
+    const started = await api.start(chain({ type, baseUrl: destination, bid: { token: ` Bearer ${sessionToken} `, deviceId: deviceSecret, payload: clone(bidTemplate) } }));
+    const run = await complete(api, started.id);
+    const auctionPath = type === "live" ? "/internal/v1/auction" : "/v1/requestBid";
+    assert.deepEqual(seen.map((item) => item.url), [auctionPath, "/v1/bid", "/v1/auction/trigger/over", auctionPath, "/v1/bid", "/v1/auction/trigger/over"].map((suffix) => destination + suffix));
+    assert.deepEqual(seen.map((item) => item.payload.carId), [type === "live" ? "123" : 123, 123, 123, type === "live" ? "456" : 456, 456, 456]);
+    for (const index of [1, 4]) {
+      const sent = seen[index];
+      assert.equal(sent.options.headers.Authorization, `Bearer ${sessionToken}`);
+      assert.equal(sent.options.headers["X-Device-Id"], deviceSecret);
+      assert.equal(ownHeader(sent.options.headers, "XDeviceId"), false);
+      assert.equal(sent.options.headers.Accept, "application/json, text/plain, */*");
+      assert.equal(sent.options.headers["Content-Type"], "application/json");
+      assert.equal(sent.options.headers.utm_source, "android");
+      assert.equal(sent.options.headers.versionCode, "472");
+      assert.equal(sent.options.headers.deviceTimeZone, "Asia/Calcutta");
+      assert.match(sent.options.headers.startTime, /GMT[+-]\d{4}$/);
+      assert.equal(Object.keys(sent.options.headers).some((name) => /user-agent|cookie|sec-/i.test(name)), false);
+      assert.deepEqual(sent.payload, { ...bidTemplate, carId: index === 1 ? 123 : 456, tokenNo: sessionToken });
+      assert.equal(sent.options.credentials, "omit");
+      assert.equal(sent.options.redirect, "error");
+    }
+    for (const index of [2, 5]) {
+      assert.deepEqual(seen[index].options.headers, { "Content-Type": "application/json" });
+      assert.deepEqual(seen[index].payload, { carId: index === 2 ? 123 : 456 });
+    }
+    assert.deepEqual([run.processed, run.succeeded, run.failed], [2, 2, 0]);
+    assert.deepEqual(run.results[0].steps.map((step) => step.status), ["success", "success", "success"]);
+    assert.equal(run.results[0].statusCode, 200);
+    assertNoSecrets(started); assertNoSecrets(run); assertNoSecrets(api.listRuns());
+    assert.equal(api._executionConfigs.size, 0);
+    assert.equal(api._runSecrets.size, 0);
+  }
+});
+
+test("bid-only workflow omits over and optional device ID", async () => {
+  const seen = [];
+  const api = create(async (url, options) => { seen.push({ url, options }); return acceptedStep(url); });
+  const started = await api.start(chain({ workflow: "auction_bid", carIds: [123], bid: { token: sessionToken, payload: clone(bidTemplate) } }));
+  const run = await complete(api, started.id);
+  assert.equal(seen.length, 2);
+  assert.equal(ownHeader(seen[1].options.headers, "X-Device-Id"), false);
+  assert.equal(ownHeader(seen[1].options.headers, "XDeviceId"), false);
+  assert.deepEqual(run.results[0].steps.map((step) => step.step), ["auction", "bid"]);
+  assert.equal(run.succeeded, 1);
+});
+function ownHeader(headers, name) { return Object.prototype.hasOwnProperty.call(headers, name); }
+
+test("all workflow dry runs simulate all selected stages with no remote calls and allow blank credentials", async () => {
+  let count = 0;
+  const api = create(async () => { count++; throw new Error("Dry run made a remote request"); });
+  for (const type of ["live", "ocb", "c2d"]) {
+    for (const workflow of ["auction_only", "auction_bid", "auction_bid_over"]) {
+      const started = await api.start(chain({ type, workflow, carIds: [123], dryRun: true, bid: { token: "", payload: clone(bidTemplate) } }));
+      const run = await complete(api, started.id);
+      assert.equal(run.simulated, 1);
+      assert.equal(run.failed, 0);
+      assert.equal(run.results[0].steps.length, workflow === "auction_only" ? 1 : workflow === "auction_bid" ? 2 : 3);
+      assert.equal(run.results[0].steps.every((step) => step.status === "simulated"), true);
+      assert.equal(api.hasRunningBatch(), false);
+    }
+  }
+  assert.equal(count, 0);
+});
+
+test("missing or invalid bid credentials and workflow inputs are rejected before starting any auction", async () => {
+  let count = 0;
+  const api = create(async () => { count++; return new Response("unexpected"); });
+  for (const token of ["", " ", "Bearer ", "Bearer"]) {
+    const response = await call(api, "/api/runs", chain({ bid: { token, payload: clone(bidTemplate) } }));
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /Enter a bid token/);
+  }
+  for (const data of [
+    chain({ workflow: "wrong" }), chain({ workflow: null }), chain({ stepDelaySeconds: -1 }),
+    chain({ stepDelaySeconds: 61 }), chain({ stepDelaySeconds: true }), chain({ bid: [] }),
+    chain({ bid: { token: `${sessionToken}\r\nInjected: true`, payload: clone(bidTemplate) } }),
+    chain({ bid: { token: sessionToken, deviceId: "bad\nvalue", payload: clone(bidTemplate) } }),
+    chain({ bid: { token: sessionToken, payload: { ...bidTemplate, bidAmount: true } } }),
+    chain({ bid: { token: sessionToken, payload: { ...bidTemplate, oneClickBuy: "true" } } }),
+    chain({ bid: { token: sessionToken, payload: {} } }),
+    chain({ type: "live", carIds: ["9007199254740993"] }),
+  ]) {
+    const response = await call(api, "/api/runs", data);
+    assert.equal(response.status, 400);
+    assertNoSecrets(await response.text());
+  }
+  assert.equal(count, 0);
+  assert.equal(api.listRuns().length, 0);
+});
+
+test("invalid ASCII, embedded-space and oversized credentials are rejected before any auction dispatch", async () => {
+  let count = 0;
+  const api = create(async (url) => { count++; return acceptedStep(url); });
+  for (const bid of [
+    { token: "synthetic credential with spaces", payload: clone(bidTemplate) },
+    { token: "synthetic-é-credential", payload: clone(bidTemplate) },
+    { token: "x".repeat(16385), payload: clone(bidTemplate) },
+    { token: sessionToken, deviceId: "d".repeat(16385), payload: clone(bidTemplate) },
+  ]) {
+    const response = await call(api, "/api/runs", chain({ bid }));
+    assert.equal(response.status, 400);
+    const text = await response.text();
+    assert.match(text, /single ASCII token|too long/);
+    assertNoSecrets(text, [bid.token, ...(bid.deviceId ? [bid.deviceId] : [])]);
+    assert.equal(api.listRuns().length, 0);
+  }
+  assert.equal(count, 0);
+});
+
+test("a successful HTTP response without audited auction confirmation skips bid and over", async () => {
+  const cases = [
+    ["live", { status: 201, detail: { success: true } }],
+    ["live", { status: 201, detail: { success: false, auctionId: 8080 } }],
+    ["live", { status: 500, detail: { success: true, auctionId: 8080 } }],
+    ["ocb", { status: 201, detail: { requestedC24QuoteId: 12345 } }],
+    ["ocb", { status: 200, detail: { auctionId: 8080 } }],
+    ["ocb", { status: 201, detail: { auctionId: 0 } }],
+    ["c2d", { status: 201, data: { auctionId: 8080 } }],
+  ];
+  for (const [type, body] of cases) {
+    let count = 0;
+    const api = create(async () => { count++; return new Response(JSON.stringify(body), { status: 200 }); });
+    const started = await api.start(chain({ type, carIds: [123] }));
+    const run = await complete(api, started.id);
+    assert.equal(count, 1);
+    assert.equal(run.failed, 1);
+    assert.equal(run.results[0].status, "error");
+    assert.deepEqual(run.results[0].steps.map((step) => step.status), ["error", "skipped", "skipped"]);
+  }
+});
+
+test("contradictory start envelopes and missing or string status never unlock a bid", async () => {
+  const contradictions = [
+    (body) => { delete body.status; },
+    (body) => { body.status = "201"; },
+    (body) => { body.isSuccess = false; },
+    (body) => { body.detail.isSuccess = false; },
+    (body) => { body.errors = ["reported failure"]; },
+    (body) => { body.detail.error = { message: "reported failure" }; },
+    (body) => { body.detail.status = 400; },
+    (body) => { body.detail.status = "FAILED"; },
+    (body) => { body.status = "failure"; },
+    (body) => { body.detail.errors = "reported failure"; },
+  ];
+  for (const type of ["live", "ocb", "c2d"]) {
+    for (const contradict of contradictions) {
+      const body = { status: 201, detail: { success: true, auctionId: 8080 } };
+      contradict(body);
+      let count = 0;
+      const api = create(async () => { count++; return new Response(JSON.stringify(body)); });
+      const started = await api.start(chain({ type, carIds: [123] }));
+      const run = await complete(api, started.id);
+      assert.equal(count, 1);
+      assert.equal(run.failed, 1);
+      assert.deepEqual(run.results[0].steps.map((step) => step.status), ["error", "skipped", "skipped"]);
+    }
+  }
+});
+
+test("invalid car IDs never echo a pasted credential or its truncated prefix in errors", async () => {
+  const longToken = "test-session-credential-for-error-redaction-that-exceeds-forty-characters";
+  const api = create();
+  const response = await call(api, "/api/runs", chain({ carIds: [longToken], bid: { token: longToken, payload: clone(bidTemplate) } }));
+  assert.equal(response.status, 400);
+  const text = await response.text();
+  assert.match(text, /Invalid car ID/);
+  assert.equal(text.includes(longToken.slice(0, 40)), false);
+  assert.equal(api.listRuns().length, 0);
+});
+
+test("zero and negative bid amounts are rejected before the first auction request", async () => {
+  let count = 0;
+  const api = create(async (url) => { count++; return acceptedStep(url); });
+  for (const bidAmount of [0, -1]) {
+    const data = chain({ bid: { token: sessionToken, payload: { ...bidTemplate, bidAmount } } });
+    const response = await call(api, "/api/runs", data);
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /greater than zero/);
+    assert.equal(api.listRuns().length, 0);
+  }
+  assert.equal(count, 0);
+});
+
+test("HTTP 200 bidSuccess false or missing confirmation never triggers mark over", async () => {
+  for (const body of [
+    { detail: { bidSuccess: false } }, { data: { bidSuccess: true } }, { detail: {} },
+    { status: 500, detail: { bidSuccess: true } }, { detail: { bidSuccess: true, isSuccess: false } },
+    { detail: { bidSuccess: true, errors: ["reported failure"] } },
+    { detail: { bidSuccess: true, status: "error" } },
+  ]) {
+    const seen = [];
+    const api = create(async (url) => {
+      seen.push(url);
+      return url.endsWith("/v1/bid") ? new Response(JSON.stringify(body)) : acceptedStep(url);
+    });
+    const started = await api.start(chain({ carIds: [123] }));
+    const run = await complete(api, started.id);
+    assert.equal(seen.length, 2);
+    assert.equal(seen.some((url) => url.endsWith("/trigger/over")), false);
+    assert.equal(run.failed, 1);
+    assert.equal(run.results[0].statusCode, 200);
+    assert.deepEqual(run.results[0].steps.map((step) => step.status), ["success", "error", "skipped"]);
+  }
+});
+
+test("mark over requires literal true and reports actual application failure", async () => {
+  for (const body of ["false", '"true"', '{"detail":true}', "not-json"]) {
+    let count = 0;
+    const api = create(async (url) => { count++; return url.endsWith("/trigger/over") ? new Response(body) : acceptedStep(url); });
+    const started = await api.start(chain({ carIds: [123] }));
+    const run = await complete(api, started.id);
+    assert.equal(count, 3);
+    assert.equal(run.failed, 1);
+    assert.deepEqual(run.results[0].steps.map((step) => step.status), ["success", "success", "error"]);
+    assert.match(run.results[0].error, /mark-over API/i);
+  }
+});
+
+test("failed car stages do not retry and the next car still starts its own ordered workflow", async () => {
+  const seen = [];
+  const api = create(async (url, options) => {
+    const body = JSON.parse(options.body);
+    seen.push({ url, id: body.carId });
+    if (url.endsWith("/v1/bid") && body.carId === 123) return new Response("first car rejected", { status: 412 });
+    return acceptedStep(url);
+  });
+  const started = await api.start(chain());
+  const run = await complete(api, started.id);
+  assert.equal(seen.length, 5);
+  assert.deepEqual(seen.map((item) => [item.id, item.url.split("/").slice(-1)[0]]), [[123, "requestBid"], [123, "bid"], [456, "requestBid"], [456, "bid"], [456, "over"]]);
+  assert.deepEqual([run.processed, run.succeeded, run.failed], [2, 1, 1]);
+  assert.equal(run.results[0].steps[2].status, "skipped");
+  assert.equal(run.results[1].steps[2].status, "success");
+});
+
+test("cancelling an in-flight bid preserves it but never sends over or later cars", async () => {
+  let release;
+  let bidSignal;
+  const seen = [];
+  const api = create(async (url, options) => {
+    seen.push(url);
+    if (url.endsWith("/v1/bid")) {
+      bidSignal = options.signal;
+      return new Promise((resolve) => { release = () => resolve(acceptedStep(url)); });
+    }
+    return acceptedStep(url);
+  });
+  const started = await api.start(chain());
+  await until(() => Boolean(release));
+  assert.equal(api.hasActiveRequest(), true);
+  api.cancel(started.id);
+  assert.equal(bidSignal.aborted, false);
+  release();
+  const run = await complete(api, started.id);
+  assert.equal(seen.length, 2);
+  assert.equal(run.status, "cancelled");
+  assert.deepEqual([run.processed, run.remaining, run.failed], [1, 1, 1]);
+  assert.equal(run.results[0].cancelled, true);
+  assert.deepEqual(run.results[0].steps.map((step) => step.status), ["success", "success", "skipped"]);
+  assert.equal(api._executionConfigs.size, 0);
+  assert.equal(api._runSecrets.size, 0);
+});
+
+test("cancelling a step interval interrupts it and does not submit the pending bid", async () => {
+  const seen = [];
+  const api = create(async (url) => { seen.push(url); return acceptedStep(url); });
+  const started = await api.start(chain({ stepDelaySeconds: 60 }));
+  await until(() => api.getRun(started.id).currentStep === "auction" && !api.hasActiveRequest());
+  const before = performance.now();
+  api.cancel(started.id);
+  const run = await complete(api, started.id);
+  assert.ok(performance.now() - before < 500);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(run.results[0].steps.map((step) => step.status), ["success", "skipped", "skipped"]);
+  assert.equal(run.status, "cancelled");
+});
+
+test("bid timeout records uncertain delivery and skips mark over without retry", async () => {
+  const seen = [];
+  const api = create(async (url, options) => {
+    seen.push(url);
+    if (!url.endsWith("/v1/bid")) return acceptedStep(url);
+    return new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true }));
+  });
+  const started = await api.start(chain({ carIds: [123], timeoutSeconds: 1 }));
+  const run = await complete(api, started.id);
+  assert.equal(seen.length, 2);
+  assert.equal(run.failed, 1);
+  assert.equal(run.results[0].steps[1].statusCode, null);
+  assert.match(run.results[0].steps[1].error, /timed out.*unknown/);
+  assert.equal(run.results[0].steps[2].status, "skipped");
+});
+
+test("preview, history, results, API errors and both exports remove credentials even when responses echo them", async () => {
+  const unusedPayloadToken = "ignored-payload-session-credential";
+  const newlyReturnedToken = "server-returned-session-credential";
+  const api = create(async (url) => {
+    if (url.endsWith("/v1/bid")) return new Response(JSON.stringify({
+      detail: { bidSuccess: true }, tokenNo: newlyReturnedToken,
+      nested: { Authorization: `Bearer ${sessionToken}`, XDeviceId: deviceSecret },
+      message: `echo ${sessionToken}, ${deviceSecret}, ${unusedPayloadToken}, ${newlyReturnedToken}`,
+    }));
+    return acceptedStep(url);
+  });
+  const data = chain({ carIds: [123], bid: { token: sessionToken, deviceId: deviceSecret, payload: { ...bidTemplate, tokenNo: unusedPayloadToken } } });
+  assertNoSecrets(await api.preview(data), [unusedPayloadToken]);
+  const started = await api.start(data);
+  assertNoSecrets(started, [unusedPayloadToken]);
+  const run = await complete(api, started.id);
+  assert.equal(run.succeeded, 1);
+  assertNoSecrets(run, [unusedPayloadToken, newlyReturnedToken]);
+  assertNoSecrets(api.listRuns(), [unusedPayloadToken, newlyReturnedToken]);
+  for (const format of ["csv", "json"]) assertNoSecrets(await (await call(api, `/api/runs/${started.id}/export?format=${format}`)).text(), [unusedPayloadToken, newlyReturnedToken]);
+  assert.equal(run.results[0].steps[1].request.payload.tokenNo, "[REDACTED]");
+  assert.equal(run.results[0].steps[1].request.headers.Authorization, "[REDACTED]");
+  const failing = create(async (url) => {
+    if (url.endsWith("/v1/bid")) throw new Error(`echo ${sessionToken} and ${deviceSecret}`);
+    return acceptedStep(url);
+  });
+  const failed = await complete(failing, (await failing.start(data)).id);
+  assertNoSecrets(failed, [unusedPayloadToken]);
+  assert.match(failed.results[0].steps[1].error, /\[REDACTED\]/);
+});
+
+test("chained CSV adds workflow and step columns with one redacted row per selected stage including skips", async () => {
+  const api = create(async (url) => url.endsWith("/v1/bid") ? new Response('{"detail":{"bidSuccess":false}}') : acceptedStep(url));
+  const started = await api.start(chain({ carIds: [123] }));
+  await complete(api, started.id);
+  const text = await (await call(api, `/api/runs/${started.id}/export?format=csv`)).text();
+  const lines = text.trim().split("\r\n");
+  assert.match(lines[0], /^Run ID,Auction type,Workflow,Step,Dry run,Car ID,Result,HTTP status,Elapsed ms,Time,Response,Error$/);
+  assert.equal(lines.length, 4);
+  assert.ok(lines[1].includes(",ocb,auction_bid_over,auction,False,123,success,"));
+  assert.ok(lines[2].includes(",ocb,auction_bid_over,bid,False,123,error,"));
+  assert.ok(lines[3].includes(",ocb,auction_bid_over,over,False,123,skipped,"));
+  assertNoSecrets(text);
+});
+
+test("bid startTime is fresh at dispatch and private credentials are removed after ending an active session", async () => {
+  let tick = 0;
+  class TickDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [Date.UTC(2026, 0, 1) + tick++ * 1000])); }
+  }
+  const source = fs.readFileSync(path.join(__dirname, "..", "web", "browser-api.js"), "utf8");
+  const sandbox = { Date: TickDate, TextEncoder, TextDecoder, Response, URL, AbortController, performance, crypto: webcrypto, setTimeout, clearTimeout };
+  vm.createContext(sandbox); vm.runInContext(source, sandbox);
+  let release;
+  const seen = [];
+  const api = new sandbox.AuctionDeskBrowserAPI({ bootstrap, fetchImpl: async (url, options) => {
+    seen.push({ url, options });
+    if (url.endsWith("/v1/bid")) return new Promise((resolve) => { release = () => resolve(acceptedStep(url)); });
+    return acceptedStep(url);
+  } });
+  const preview = await api.preview(chain());
+  await api.start(chain());
+  await until(() => Boolean(release));
+  assert.notEqual(seen[1].options.headers.startTime, preview.requests[0].steps[1].headers.startTime);
+  const response = await call(api, "/api/shutdown", {});
+  assert.equal(response.status, 202);
+  assert.equal(api.listRuns().length, 0);
+  release();
+  await until(() => api._executionConfigs.size === 0 && api._runSecrets.size === 0);
+  assert.equal(seen.length, 2);
 });

@@ -12,6 +12,26 @@
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const option = (data, key, fallback) => own(data, key) ? data[key] : fallback;
   const now = () => new Date().toISOString();
+  const WORKFLOWS = {
+    auction_only: { label: "Auction only", steps: ["auction"] },
+    auction_bid: { label: "Auction + bid", steps: ["auction", "bid"] },
+    auction_bid_over: { label: "Auction + bid + mark over", steps: ["auction", "bid", "over"] },
+  };
+  const STEP_LABELS = { auction: "Start auction", bid: "Place bid", over: "Mark auction over" };
+  const BID_TEMPLATE = {
+    carId: null, auctionType: "", bidAmount: 540000, highestBidder: false,
+    isMaxBid: false, isParticipated: false, oneClickBuy: true, tokenNo: "",
+    applyHighestBidDnpLogic: true, utm_source: "android",
+  };
+  const SENSITIVE_KEYS = new Set([
+    "authorization", "proxyauthorization", "token", "tokenno", "accesstoken",
+    "refreshtoken", "idtoken", "cookie", "setcookie", "password", "secret",
+    "clientsecret", "deviceid", "xdeviceid",
+  ]);
+  const sensitiveKey = (key) => {
+    const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+    return SENSITIVE_KEYS.has(normalized) || /token|secret|password|cookie|apikey/.test(normalized);
+  };
   const managedHeaders = new Set([
     "accept-charset", "accept-encoding", "access-control-request-headers",
     "access-control-request-method", "connection", "content-length", "cookie",
@@ -47,7 +67,7 @@
         throw new ApiError("Every car ID must be a positive integer.");
       }
       const text = String(value).trim();
-      if (!/^[0-9]{1,20}$/.test(text) || /^0+$/.test(text)) throw new ApiError(`Invalid car ID: ${text.slice(0, 40)}. Use positive integers only.`);
+      if (!/^[0-9]{1,20}$/.test(text) || /^0+$/.test(text)) throw new ApiError("Invalid car ID. Use positive integers only.");
       const id = text.replace(/^0+(?=\d)/, "");
       if (type !== "live" && !Number.isSafeInteger(Number(id))) {
         throw new ApiError("Bid car IDs must be exact safe integers in this browser. Use the desktop app for larger IDs.");
@@ -128,14 +148,103 @@
     return { carId: id, url: config.baseUrl + config.endpoint, headers: clone(config.headers), payload: body };
   }
 
+  function collectSecrets(value, secrets = new Set(), seen = new WeakSet()) {
+    if (!value || typeof value !== "object" || seen.has(value)) return secrets;
+    seen.add(value);
+    for (const [key, item] of Object.entries(value)) {
+      if (sensitiveKey(key) && typeof item === "string" && item.trim()) {
+        secrets.add(item);
+        if (/^Bearer\s+/i.test(item)) secrets.add(item.replace(/^Bearer\s+/i, "").trim());
+      }
+      if (item && typeof item === "object") collectSecrets(item, secrets, seen);
+    }
+    return secrets;
+  }
+
+  function redact(value, secrets = new Set(), depth = 0) {
+    if (depth > 40) return "[REDACTED: nested value]";
+    const replaceSecrets = (text) => {
+      for (const secret of [...secrets].filter(Boolean).sort((a, b) => b.length - a.length)) text = text.split(secret).join("[REDACTED]");
+      return text.replace(/\bBearer[ \t]+[^\s"'<>),;]+/gi, "Bearer [REDACTED]");
+    };
+    if (typeof value === "string") {
+      if (/^\s*[\[{]/.test(value)) {
+        try {
+          const parsed = JSON.parse(value);
+          collectSecrets(parsed, secrets);
+          return JSON.stringify(redact(parsed, secrets, depth + 1));
+        } catch (_) { /* Preserve non-JSON response text. */ }
+      }
+      return replaceSecrets(value);
+    }
+    if (Array.isArray(value)) return value.map((item) => redact(item, secrets, depth + 1));
+    if (record(value)) {
+      const safe = Object.create(null);
+      for (const [key, item] of Object.entries(value)) safe[replaceSecrets(key)] = sensitiveKey(key) ? "[REDACTED]" : redact(item, secrets, depth + 1);
+      return { ...safe };
+    }
+    return value;
+  }
+
+  function sessionText(value, label) {
+    if (typeof value !== "string" || /[\x00-\x1f\x7f\u0100-\uffff]/.test(value)) throw new ApiError(`${label} must be text without control or unsupported characters.`);
+    return value.trim();
+  }
+
+  function positiveId(value) {
+    return typeof value === "number" ? Number.isInteger(value) && value > 0
+      : typeof value === "string" && /^[0-9]+$/.test(value) && /[1-9]/.test(value);
+  }
+
+  function confirmStep(step, type, sent, chained) {
+    if (sent.error || sent.status === null || sent.status < 200 || sent.status >= 300) {
+      return { confirmed: false, acknowledgement: "failed", error: sent.error || `HTTP ${sent.status}` };
+    }
+    if (!chained) return { confirmed: true, acknowledgement: "http_accepted", error: null };
+    let body;
+    try { body = JSON.parse(sent.text); } catch (_) { /* Missing JSON is an unconfirmed application result. */ }
+    if (step === "over") {
+      return body === true ? { confirmed: true, acknowledgement: "confirmed", error: null }
+        : { confirmed: false, acknowledgement: body === false ? "rejected" : "unconfirmed", error: body === false ? "The mark-over API reported false." : "The mark-over API did not confirm success with literal true." };
+    }
+    const emptyError = (value) => value == null || value === false || value === 0 || value === ""
+      || (Array.isArray(value) && value.length === 0) || (record(value) && Object.keys(value).length === 0);
+    for (const envelope of [record(body) ? body : {}, record(body?.detail) ? body.detail : {}]) {
+      if (envelope.success === false || envelope.isSuccess === false
+          || !emptyError(envelope.error) || !emptyError(envelope.errors)
+          || (typeof envelope.status === "number" && Number.isFinite(envelope.status) && envelope.status >= 400)
+          || (typeof envelope.status === "string" && ["error", "failed", "failure"].includes(envelope.status.toLowerCase()))) {
+        return { confirmed: false, acknowledgement: "rejected", error: "The API returned an application failure; later steps were not sent." };
+      }
+    }
+    if (step === "bid") {
+      return body?.detail?.bidSuccess === true ? { confirmed: true, acknowledgement: "confirmed", error: null }
+        : { confirmed: false, acknowledgement: body?.detail?.bidSuccess === false ? "rejected" : "unconfirmed", error: body?.detail?.bidSuccess === false ? "The bid API reported bidSuccess false." : "The bid API did not confirm detail.bidSuccess true; mark over was not sent." };
+    }
+    const accepted = body?.status === 201 && positiveId(body?.detail?.auctionId)
+      && (type !== "live" || body.detail.success === true);
+    return accepted ? { confirmed: true, acknowledgement: "confirmed", error: null }
+      : { confirmed: false, acknowledgement: "unconfirmed", error: "The auction API did not confirm a started auction ID; bid and mark over were not sent." };
+  }
+
   function csv(run) {
     const cell = (value) => {
       let text = value == null ? "" : typeof value === "boolean" ? (value ? "True" : "False") : String(value);
       if (/^\s*[=+\-@]/u.test(text)) text = "'" + text;
       return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
     };
-    const rows = [["Run ID", "Auction type", "Dry run", "Car ID", "Result", "HTTP status", "Elapsed ms", "Time", "Response", "Error"]];
-    for (const result of run.results) rows.push([run.id, run.type, run.dryRun, result.carId, result.status, result.statusCode, result.elapsedMs, result.at, result.response, result.error]);
+    const chained = run.workflow && run.workflow !== "auction_only";
+    const columns = ["Run ID", "Auction type", "Dry run", "Car ID", "Result", "HTTP status", "Elapsed ms", "Time", "Response", "Error"];
+    if (chained) columns.splice(2, 0, "Workflow", "Step");
+    const rows = [columns];
+    for (const result of run.results) {
+      const results = chained ? result.steps : [result];
+      for (const step of results) {
+        const row = [run.id, run.type, run.dryRun, result.carId, step.status, step.statusCode, step.elapsedMs, step.at, step.response, step.error];
+        if (chained) row.splice(2, 0, run.workflow, step.step);
+        rows.push(row);
+      }
+    }
     return "\ufeff" + rows.map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
   }
 
@@ -144,6 +253,8 @@
       this._fetch = options.fetchImpl || globalThis.fetch.bind(globalThis);
       this._runs = new Map();
       this._cancellations = new Map();
+      this._executionConfigs = new Map();
+      this._runSecrets = new Map();
       this._closed = false;
       this._activeRequests = 0;
       this._ready = options.bootstrap ? Promise.resolve(clone(options.bootstrap)) : this._loadBootstrap(options.bootstrapUrl);
@@ -164,19 +275,27 @@
     async bootstrap() {
       const data = clone(await this._ready);
       data.defaults.verifyTls = true;
-      data.runtime = { ...data.runtime, mode: "browser", version: data.runtime?.version || "1.1.2" };
+      data.defaults.workflow = "auction_only";
+      data.defaults.stepDelaySeconds = data.defaults.stepDelaySeconds ?? 1;
+      data.runtime = { ...data.runtime, mode: "browser", version: data.runtime?.version || "1.2.0" };
       return data;
     }
 
-    async preview(data) {
+    async _prepare(data) {
       if (!record(data)) throw new ApiError("Request body must be a JSON object.");
       const bootstrap = await this.bootstrap();
       const preset = bootstrap.presets.find((item) => item.id === data.type);
       if (!preset) throw new ApiError("Choose Live, OCB, or Touch & Buy (C2D).");
-      const { ids, duplicates } = carIds(option(data, "carIds", ""), data.type);
+      const workflow = option(data, "workflow", "auction_only");
+      if (typeof workflow !== "string" || !own(WORKFLOWS, workflow)) throw new ApiError("Choose a supported auction workflow.");
+      // Live starts accept string IDs, but every chained workflow later sends a
+      // numeric bid/over ID. Reject imprecise IDs before even starting Live.
+      const { ids, duplicates } = carIds(option(data, "carIds", ""), workflow === "auction_only" ? data.type : "chain");
       if (option(data, "verifyTls", true) !== true) throw new ApiError("Browsers always verify server certificates. Use the desktop app if your staging environment needs a certificate bypass.");
       const config = {
         type: preset.id, name: preset.name, endpoint: preset.endpoint,
+        workflow, workflowLabel: WORKFLOWS[workflow].label,
+        stepDelaySeconds: number(option(data, "stepDelaySeconds", 1), "Step delay", 0, 60),
         count: ids.length, duplicateCount: duplicates, carIds: ids,
         baseUrl: baseUrl(option(data, "baseUrl", preset.baseUrl)),
         delaySeconds: number(option(data, "delaySeconds", 1), "Request delay", 0, 60),
@@ -185,8 +304,51 @@
         headers: headers(option(data, "headers", preset.headers)),
         payload: payload(option(data, "payload", preset.payload), preset.payload),
       };
-      config.requests = ids.map((id) => requestFor(config, id));
+      if (workflow !== "auction_only") {
+        const bid = option(data, "bid", {});
+        if (!record(bid)) throw new ApiError("Bid settings must be a JSON object.");
+        const token = sessionText(option(bid, "token", ""), "Bid token").replace(/^Bearer(?: +|$)/i, "").trim();
+        if (token && /[^\x21-\x7e]/.test(token)) throw new ApiError("Bid token must be a single ASCII token with an optional Bearer prefix.");
+        if (token.length > 16384) throw new ApiError("Bid token is too long (maximum 16384 characters).");
+        const deviceId = sessionText(option(bid, "deviceId", ""), "Bid device ID");
+        if (deviceId.length > 16384) throw new ApiError("Bid device ID is too long (maximum 16384 characters).");
+        const template = preset.bidPayload || BID_TEMPLATE;
+        const bidPayload = payload(option(bid, "payload", template), template);
+        if (bidPayload.bidAmount <= 0) throw new ApiError("Bid amount must be greater than zero before starting this workflow.");
+        bidPayload.tokenNo = token;
+        config.bid = { token, deviceId, payload: bidPayload };
+      }
       return config;
+    }
+
+    _stepFor(config, id, step) {
+      if (step === "auction") {
+        const item = requestFor(config, id);
+        return { step, label: STEP_LABELS[step], url: item.url, headers: item.headers, payload: item.payload };
+      }
+      if (step === "bid") {
+        const bidHeaders = {
+          Accept: "application/json, text/plain, */*", "Content-Type": "application/json",
+          Authorization: `Bearer ${config.bid.token}`, utm_source: "android", versionCode: "472",
+          deviceTimeZone: "Asia/Calcutta", startTime: new Date().toString().split(" (")[0],
+        };
+        if (config.bid.deviceId) bidHeaders["X-Device-Id"] = config.bid.deviceId;
+        return { step, label: STEP_LABELS[step], url: config.baseUrl + "/v1/bid", headers: bidHeaders, payload: { ...clone(config.bid.payload), carId: Number(id), tokenNo: config.bid.token } };
+      }
+      return { step, label: STEP_LABELS[step], url: config.baseUrl + "/v1/auction/trigger/over", headers: { "Content-Type": "application/json" }, payload: { carId: Number(id) } };
+    }
+
+    async preview(data) {
+      const secrets = collectSecrets(data);
+      try {
+        const config = await this._prepare(data);
+        collectSecrets(config, secrets);
+        config.requests = config.carIds.map((id) => {
+          const steps = WORKFLOWS[config.workflow].steps.map((step) => this._stepFor(config, id, step));
+          return { carId: id, url: steps[0].url, headers: steps[0].headers, payload: steps[0].payload, steps };
+        });
+        return redact(config, secrets);
+      } catch (error) { throw new ApiError(redact(error.message || "Preview failed.", secrets), error.status || 400); }
     }
 
     hasRunningBatch() { return [...this._runs.values()].some((run) => run.status === "running" && !run.dryRun); }
@@ -197,11 +359,12 @@
       return clone(this._runs.get(id));
     }
 
-    async start(data) {
-      const config = await this.preview(data);
-      delete config.requests;
+    async _start(data, secrets) {
+      const config = await this._prepare(data);
+      collectSecrets(config, secrets);
       const dryRun = option(data, "dryRun", false);
       if (typeof dryRun !== "boolean") throw new ApiError("dryRun must be true or false.");
+      if (!dryRun && config.workflow !== "auction_only" && !config.bid.token) throw new ApiError("Enter a bid token before starting this workflow. No auction request has been sent.");
       if (!dryRun && config.type !== "live" && !config.payload.dealer_engine_user.trim()) {
         throw new ApiError("Enter your dealer engine user before sending bid requests.");
       }
@@ -214,15 +377,23 @@
       const id = crypto.randomUUID().replace(/-/g, "");
       const run = {
         id, type: config.type, name: config.name, status: "running", dryRun,
+        workflow: config.workflow, workflowLabel: config.workflowLabel,
         startedAt: now(), finishedAt: null, total: config.count, processed: 0,
         succeeded: 0, failed: 0, simulated: 0, remaining: config.count,
-        results: [], config,
+        results: [], config: redact(config, secrets),
       };
       const cancellation = { cancelled: false, wake: null };
       this._runs.set(id, run); this._cancellations.set(id, cancellation);
+      this._executionConfigs.set(id, config); this._runSecrets.set(id, secrets);
       const snapshot = clone(run);
       void this._execute(run, cancellation);
       return snapshot;
+    }
+
+    async start(data) {
+      const secrets = collectSecrets(data);
+      try { return await this._start(data, secrets); }
+      catch (error) { throw new ApiError(redact(error.message || "Run could not be started.", secrets), error.status || 400); }
     }
 
     cancel(id) {
@@ -303,29 +474,68 @@
     }
 
     async _execute(run, cancellation) {
+      const config = this._executionConfigs.get(run.id);
+      const secrets = this._runSecrets.get(run.id) || new Set();
+      const selected = WORKFLOWS[config.workflow].steps;
       try {
-        for (let index = 0; index < run.config.carIds.length; index++) {
+        for (let index = 0; index < config.carIds.length; index++) {
           if (cancellation.cancelled) break;
-          const id = run.config.carIds[index];
-          const item = requestFor(run.config, id);
+          const id = config.carIds[index];
           const started = performance.now();
-          const sent = run.dryRun ? { status: null, text: "Dry run: request prepared; no API call sent.", error: null } : await this._send(item, run.config);
-          const resultStatus = run.dryRun ? "simulated" : sent.status !== null && sent.status >= 200 && sent.status < 300 && !sent.error ? "success" : "error";
-          run.results.push({
-            index: index + 1, carId: id, status: resultStatus, statusCode: sent.status,
+          const steps = [];
+          const skipRemaining = (from, reason) => {
+            for (const step of selected.slice(from)) {
+              const item = this._stepFor(config, id, step);
+              steps.push(redact({ step, label: item.label, status: "skipped", statusCode: null, elapsedMs: 0, request: { url: item.url, headers: item.headers, payload: item.payload }, response: "", error: reason, acknowledgement: "skipped", at: now() }, secrets));
+            }
+          };
+          for (let stepIndex = 0; stepIndex < selected.length; stepIndex++) {
+            if (cancellation.cancelled) { skipRemaining(stepIndex, "Cancelled before this step; request was not sent."); break; }
+            const step = selected[stepIndex];
+            const item = this._stepFor(config, id, step);
+            run.currentCarId = redact(id, secrets); run.currentStep = step;
+            const stepStarted = performance.now();
+            const sent = run.dryRun ? { status: null, text: "Dry run: request prepared; no API call sent.", error: null } : await this._send(item, config);
+            const acknowledgement = run.dryRun ? { confirmed: true, acknowledgement: "simulated", error: null } : confirmStep(step, config.type, sent, config.workflow !== "auction_only");
+            const stepStatus = run.dryRun ? "simulated" : acknowledgement.confirmed ? "success" : "error";
+            steps.push(redact({
+              step, label: item.label, status: stepStatus, statusCode: sent.status,
+              elapsedMs: Math.round(performance.now() - stepStarted),
+              request: { url: item.url, headers: item.headers, payload: item.payload },
+              response: sent.text, error: acknowledgement.error, acknowledgement: acknowledgement.acknowledgement, at: now(),
+            }, secrets));
+            if (!acknowledgement.confirmed) {
+              skipRemaining(stepIndex + 1, `Skipped because ${item.label.toLowerCase()} did not confirm success.`);
+              break;
+            }
+            if (stepIndex + 1 < selected.length) await this._wait(config.stepDelaySeconds, cancellation);
+          }
+          const failed = steps.find((step) => step.status === "error");
+          const skipped = steps.find((step) => step.status === "skipped");
+          const last = [...steps].reverse().find((step) => step.status !== "skipped") || steps[0];
+          const resultStatus = failed || skipped ? "error" : run.dryRun ? "simulated" : "success";
+          run.results.push(redact({
+            index: index + 1, carId: id, workflow: config.workflow, workflowLabel: config.workflowLabel,
+            status: resultStatus, statusCode: last?.statusCode ?? null,
             elapsedMs: Math.round(performance.now() - started),
-            request: { url: item.url, headers: item.headers, payload: item.payload },
-            response: sent.text, error: sent.error, at: now(),
-          });
+            request: steps[0]?.request || null, response: last?.response || "",
+            error: failed ? `${failed.label}: ${failed.error}` : skipped ? skipped.error : null,
+            cancelled: Boolean(cancellation.cancelled && skipped), steps, at: now(),
+          }, secrets));
           run.processed++; run.remaining = run.total - run.processed;
           run[{ success: "succeeded", error: "failed", simulated: "simulated" }[resultStatus]]++;
-          if (index + 1 < run.config.carIds.length) await this._wait(run.config.delaySeconds, cancellation);
+          if (index + 1 < config.carIds.length) await this._wait(config.delaySeconds, cancellation);
         }
-      } catch (error) { run.error = `Runner stopped: ${error.name || "Error"}: ${error.message}`; }
-      finally { run.status = cancellation.cancelled ? "cancelled" : "completed"; run.finishedAt = now(); }
+      } catch (error) { run.error = redact(`Runner stopped: ${error.name || "Error"}: ${error.message}`, secrets); }
+      finally {
+        run.status = cancellation.cancelled ? "cancelled" : "completed"; run.finishedAt = now();
+        run.currentCarId = null; run.currentStep = null;
+        this._executionConfigs.delete(run.id); this._runSecrets.delete(run.id);
+      }
     }
 
     async handle(path, options = {}) {
+      let inputSecrets = new Set();
       try {
         const url = new URL(path, "https://auctiondesk.invalid");
         if (url.origin !== "https://auctiondesk.invalid") throw new ApiError("Only dashboard API paths are supported.");
@@ -350,6 +560,7 @@
           let data;
           try { data = JSON.parse(options.body); } catch (_) { throw new ApiError("Request contains invalid JSON."); }
           if (!record(data)) throw new ApiError("Request body must be a JSON object.");
+          inputSecrets = collectSecrets(data);
           if (url.pathname === "/api/preview") return jsonResponse(await this.preview(data));
           if (url.pathname === "/api/runs") return jsonResponse(await this.start(data), 201);
           const route = url.pathname.match(/^\/api\/runs\/([^/]+)\/cancel$/);
@@ -357,7 +568,7 @@
           if (url.pathname === "/api/shutdown") { this.shutdown(); return jsonResponse({ stopped: true }, 202); }
         }
         throw new ApiError("Route not found.", 404);
-      } catch (error) { return jsonResponse({ error: error.message || "The browser runner failed." }, error instanceof ApiError ? error.status : 500); }
+      } catch (error) { return jsonResponse({ error: redact(error.message || "The browser runner failed.", inputSecrets) }, error instanceof ApiError ? error.status : 500); }
     }
   }
 

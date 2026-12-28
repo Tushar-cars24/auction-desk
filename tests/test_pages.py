@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build_pages
@@ -17,7 +18,7 @@ class PagesExportTests(unittest.TestCase):
             destination = build_pages.build(Path(folder) / "site")
             self.assertEqual({path.name for path in destination.iterdir()}, set(build_pages.PUBLIC_FILES))
             bootstrap = json.loads((destination / "bootstrap.json").read_text())
-            self.assertEqual(bootstrap["runtime"], {"version": "1.1.2", "mode": "browser"})
+            self.assertEqual(bootstrap["runtime"], {"version": "1.2.0", "mode": "browser"})
             self.assertTrue(bootstrap["defaults"]["verifyTls"])
             self.assertEqual(bootstrap["defaults"]["baseUrl"], "https://auction-service-stage.qac24svc.dev")
             self.assertEqual(bootstrap["defaults"]["bidBaseUrl"], "https://auction-service-stage.qac24svc.dev")
@@ -25,6 +26,8 @@ class PagesExportTests(unittest.TestCase):
                 self.assertEqual(preset["baseUrl"], "https://auction-service-stage.qac24svc.dev")
                 self.assertEqual(preset["endpoint"], "/internal/v1/auction" if preset["id"] == "live" else "/v1/requestBid")
                 self.assertEqual(preset["carIds"], [])
+                self.assertEqual(preset["bidPayload"]["tokenNo"], "")
+                self.assertIsNone(preset["bidPayload"]["carId"])
                 self.assertFalse(any(key.lower() in {"cookie", "authorization", "token", "user-agent", "postman-token"} for key in preset["headers"]))
                 if preset["id"] != "live":
                     self.assertEqual(preset["payload"]["dealer_engine_user"], "")
@@ -37,6 +40,25 @@ class PagesExportTests(unittest.TestCase):
                 if "@" in identity:
                     self.assertNotIn(identity, output_text)
             self.assertEqual((build_pages.ROOT / "presets.json").read_bytes(), source)
+
+    def test_public_export_removes_private_bid_template_credentials(self):
+        service = build_pages.AuctionService()
+        bootstrap = service.bootstrap()
+        service.shutdown()
+        for preset in bootstrap["presets"]:
+            preset["bidPayload"]["tokenNo"] = "sample-private-preset-token"
+            preset["bidPayload"]["carId"] = 999999
+        fake = mock.Mock()
+        fake.bootstrap.return_value = bootstrap
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(build_pages, "AuctionService", return_value=fake):
+            destination = build_pages.build(Path(folder) / "site")
+            public = json.loads((destination / "bootstrap.json").read_text())
+            for preset in public["presets"]:
+                self.assertEqual(preset["bidPayload"]["tokenNo"], "")
+                self.assertIsNone(preset["bidPayload"]["carId"])
+            self.assertNotIn("sample-private-preset-token", (destination / "bootstrap.json").read_text())
+        self.assertEqual(bootstrap["presets"][0]["bidPayload"]["tokenNo"], "sample-private-preset-token")
+        fake.shutdown.assert_called_once()
 
     def test_project_pages_assets_are_relative_and_browser_engine_loads_first(self):
         with tempfile.TemporaryDirectory() as folder:

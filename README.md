@@ -22,7 +22,7 @@ Open the live dashboard:
 Deployment and public HTTPS access were verified on 29 December 2026. The page
 and all required static assets returned HTTP 200 and matched the tested
 build. The [successful deployment run](https://github.com/Tushar-cars24/auction-desk/actions/runs/52397659729)
-records the published release.
+records the initial public release.
 
 The **Deploy Auction Desk to GitHub Pages** workflow runs offline checks, builds
 the static dashboard, and publishes it on pushes to `main`. It can also be run
@@ -33,18 +33,18 @@ manually from the repository's Actions tab. In **Settings > Pages**, select
 See [the GitHub Pages guide](docs/github-pages.md) for deployment, local preview,
 API requirements, and troubleshooting.
 
-Version 1.1.2 uses `https://auction-service-stage.qac24svc.dev` for all three
+Version 1.2.0 uses `https://auction-service-stage.qac24svc.dev` for all three
 auction types. Live keeps `/internal/v1/auction`; OCB and Touch & Buy use
 `https://auction-service-stage.qac24svc.dev/v1/requestBid`.
 To update an existing browser tab, finish the
 active queue and export results, then hard reload with Command+Shift+R on Mac or
-Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.1.2** and Review
+Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.2.0** and Review
 requests shows the service host. Saved settings that use the old
 `auction-api-stage.qac24svc.dev` default migrate to the new default; custom
 origins remain available in Connection settings.
 
 Choose an auction type, enter car IDs and business values, then select **Review
-requests**. Use **Dry run** to simulate the queue or **Run auction** to send the
+requests**. Use **Dry run** to simulate the queue or **Run workflow** to send the
 reviewed batch. Public defaults have empty car lists and a blank bid operator
 identity; enter the appropriate values before running an auction.
 
@@ -52,10 +52,37 @@ Keep the browser tab open while a queue is active. Queue and run history are
 held in that tab's memory and are lost on reload or close. Export CSV or JSON to
 keep results. Browser requests always verify TLS and cannot override Cookie or
 User-Agent headers. The API must permit the deployed origin through CORS.
-Earlier read-only staging preflights allowed the tested GitHub Pages origin and
-JSON POST headers on the routes checked. They do not establish CORS permission
-or successful auction execution on the revised `/v1/requestBid` route. The API's
-actual responses also need CORS permission for this origin.
+Read-only staging preflights returned HTTP 204 for the GitHub Pages origin on
+the auction, request-bid, bid, and mark-over routes, including the bid headers.
+Actual responses also need CORS permission for this origin. No live auction,
+bid, or mark-over POST was sent to verify business execution during this update.
+
+## Choose the workflow
+
+Version 1.2.0 adds a workflow dropdown for each of Live, OCB, and Touch & Buy.
+Each type remembers its selection and settings in this tab's memory.
+
+| Selection | Requests for each car |
+| --- | --- |
+| Only run auction | Start the selected auction. |
+| Run auction and place bid | Start the auction, then place the bid after confirmed auction success. |
+| Run auction, place bid and mark over | Start, bid, then call mark over after confirmed bid success. |
+
+For either bid workflow, set a positive bid amount and paste your current token
+into **Bid token**. The optional **Device ID** is sent as `X-Device-Id` when
+provided. Credentials remain in memory for the current session. The token is
+used in the bid Authorization header and `tokenNo` body field; it is redacted
+from review, results, and exports. No token is included in the public site.
+
+**Review requests** shows every planned step. Dry runs simulate all selected
+steps without auction API traffic and can run without a token. Real bid workflows
+reject a missing token before starting any auction. An adjustable delay between
+steps defaults to one second, separate from the delay between cars.
+
+A failed or unconfirmed step skips later steps for that car. Other cars continue
+unless the run is stopped. **View details** shows each step's request, response,
+and status; chained CSV exports contain one row per step, including skipped
+steps. See [workflow behavior and acknowledgement rules](docs/workflows.md).
 
 ## Share and open the desktop version
 
@@ -133,8 +160,10 @@ cars from being sent; an in-flight request may still finish. After a timeout,
 connection failure, reload, or shutdown, verify the auction's state before
 resubmitting because the API may already have applied the request.
 
-An HTTP 2xx response records HTTP acceptance; inspect the body for the business
-outcome. HTTP 401, 403, and 412 require their response details and, where needed,
+In auction-only mode, an HTTP 2xx response records HTTP acceptance; inspect the
+body for the business outcome. Chained workflows also require the application
+acknowledgements described in the workflow guide. HTTP 401, 403, and 412 require
+their response details and, where needed,
 server logs. Authorization requirements are controlled by the API. Changing the
 request contract or publishing the interface does not establish that every car
 will be accepted. Reviewing requests and running a dry run make no auction calls.

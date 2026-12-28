@@ -12,17 +12,21 @@
   "verification": {
     "httpStatus": 200,
     "allRequiredAssetsMatchTestedBuild": true,
-    "automatedTestsPassed": 86,
+    "automatedTestsPassed": 145,
     "auctionRequestsSent": false,
     "routing": {
       "baseUrl": "https://auction-service-stage.qac24svc.dev",
       "livePath": "/internal/v1/auction",
       "bidPath": "/v1/requestBid",
+      "placeBidPath": "/v1/bid",
+      "markOverPath": "/v1/auction/trigger/over",
       "browserPreflightStatus": 204,
       "liveReadOnlyGetStatus": 405,
       "bidReadOnlyGetStatus": 401
-    }
+    },
+    "workflows": ["auction_only", "auction_bid", "auction_bid_over"],
+    "bidAndMarkOverRequestsSent": false
   },
-  "applicationVersion": "1.1.2",
+  "applicationVersion": "1.2.0",
   "defaultApiBaseUrl": "https://auction-service-stage.qac24svc.dev"
 }

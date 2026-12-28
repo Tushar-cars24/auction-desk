@@ -13,9 +13,9 @@ function dashboardHarness(initialRuns = [], options = {}) {
   const sourcePath = path.join(__dirname, "..", "web", "app.js");
   let source = fs.readFileSync(sourcePath, "utf8");
   const replacements = [
-    ["  function showRun(run) {", "  function showRun(run) { state.run = run; globalThis.renderedRuns.push(run); return;"],
-    ["  function renderHistory() {", "  function renderHistory() { globalThis.historyRenderCount++; return;"],
-    ["  initialize();", "  globalThis.dashboard = { state, refreshHistory, currentBaseUrl, configInput, updateSummary, restoreConnectionSettings, fillSettings, renderParameters, bindEvents, api, json, quitApp, initialize, selectType, hasRunningBrowserBatch };"],
+    ...(!options.renderRuns ? [["  function showRun(run) {", "  function showRun(run) { state.run = run; globalThis.renderedRuns.push(run); return;"]] : []),
+    ...(!options.renderHistory ? [["  function renderHistory() {", "  function renderHistory() { globalThis.historyRenderCount++; return;"]] : []),
+    ["  initialize();", "  globalThis.dashboard = { state, refreshHistory, currentBaseUrl, configInput, updateSummary, restoreConnectionSettings, fillSettings, renderParameters, bindEvents, api, json, quitApp, initialize, selectType, hasRunningBrowserBatch, updateWorkflow, renderBidParameters, workflowName, clearSessionCredentials, review, showDetail, appendResult, launch, saveDraft, showRun, renderHistory };"],
   ];
   for (const [original, replacement] of replacements) {
     assert.equal(source.split(original).length, 2, `Expected one test boundary: ${original}`);
@@ -25,31 +25,63 @@ function dashboardHarness(initialRuns = [], options = {}) {
   const storage = { ...options.storage };
   const eventListeners = new Map();
   const confirmations = [];
-  const values = { delay: "1", timeout: "30", "car-ids": "123", "payload-json": "{}", "headers-json": "{}" };
+  const values = { delay: "1", timeout: "30", "car-ids": "123", "payload-json": "{}", "headers-json": "{}", workflow: "auction_only", "step-delay": "1", "bid-token": "", "bid-device-id": "", "bid-amount": "540000", "bid-json": "{}" };
   const node = (tagName = "div") => {
     let id = "";
     let value = "";
+    let textContent = "";
+    const attributes = new Map();
     const listeners = new Map();
-    return {
+    const result = {
       tagName,
       get id() { return id; },
       set id(next) { id = next; elements.set(id, this); },
       get value() { return value; },
       set value(next) { value = String(next); },
-      checked: false, required: false, textContent: "", hidden: false, className: "", children: [],
-      append(...children) { this.children.push(...children); },
-      replaceChildren(...children) { this.children = children; },
+      checked: false, required: false, hidden: false, disabled: false, open: false, className: "", children: [], style: {}, dataset: {},
+      get textContent() { return textContent + this.children.map((child) => child.textContent || "").join(""); },
+      set textContent(next) { textContent = String(next ?? ""); this.children = []; },
+      get innerHTML() { return this.textContent; },
+      set innerHTML(next) { assert.equal(next, "", "Dynamic content must be rendered through DOM text APIs"); this.textContent = ""; },
+      append(...children) { this.children.push(...children); for (const child of children) child.parentNode = this; },
+      replaceChildren(...children) { textContent = ""; this.children = []; this.append(...children); },
+      setAttribute(name, next) { attributes.set(name, String(next)); },
+      getAttribute(name) { return attributes.get(name) ?? null; },
+      removeAttribute(name) { attributes.delete(name); },
       querySelectorAll(selector) {
-        assert.equal(selector, "input");
-        return this.children.flatMap((child) => [...(child.tagName === "input" ? [child] : []), ...child.querySelectorAll(selector)]);
+        const matches = (child) => selector.split(",").some((part) => {
+          part = part.trim();
+          if (part.startsWith(".")) return child.className.split(/\s+/).includes(part.slice(1));
+          return child.tagName === part;
+        });
+        return this.children.flatMap((child) => [...(matches(child) ? [child] : []), ...child.querySelectorAll(selector)]);
       },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] || element(`${id || tagName}:${selector}`); },
       addEventListener(type, callback) { listeners.set(type, [...(listeners.get(type) || []), callback]); },
       trigger(type, event = {}) { return Promise.all((listeners.get(type) || []).map((callback) => callback(event))); },
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+      scrollIntoView() {}, focus() {}, click() { return this.trigger("click"); },
     };
+    result.classList = {
+      contains: (name) => result.className.split(/\s+/).includes(name),
+      add: (...names) => { result.className = [...new Set([...result.className.split(/\s+/).filter(Boolean), ...names])].join(" "); },
+      remove: (...names) => { result.className = result.className.split(/\s+/).filter((name) => !names.includes(name)).join(" "); },
+      toggle(name, force) {
+        const enabled = force === undefined ? !this.contains(name) : force;
+        if (enabled) this.add(name); else this.remove(name);
+        return enabled;
+      },
+    };
+    return result;
   };
   const element = (id) => {
     if (!elements.has(id)) {
-      const created = node();
+      const tagName = ["payload-json", "headers-json", "car-ids", "bid-json"].includes(id) ? "textarea"
+        : id === "workflow" ? "select"
+          : ["delay", "timeout", "step-delay", "bid-token", "bid-device-id", "bid-amount", "base-url", "bid-base-url", "verify-tls"].includes(id) ? "input"
+            : id.endsWith("-dialog") ? "dialog" : "div";
+      const created = node(tagName);
       created.id = id;
       created.value = values[id] || "";
     }
@@ -65,6 +97,8 @@ function dashboardHarness(initialRuns = [], options = {}) {
     addEventListener: (type, callback) => { eventListeners.set(type, callback); },
     clearInterval: () => {},
     setInterval: () => 1,
+    clearTimeout: () => {},
+    setTimeout: () => 1,
     window: {
       confirm: (message) => { confirmations.push(message); return options.confirm !== false; },
       scrollTo: () => {},
@@ -72,7 +106,8 @@ function dashboardHarness(initialRuns = [], options = {}) {
     localStorage: { getItem: (key) => storage[key] || null, setItem: (key, value) => { storage[key] = value; } },
     document: {
       querySelector: (selector) => selector.startsWith("meta") ? (options.withoutTokenMeta ? null : { content: "test-session-token" }) : element(selector),
-      querySelectorAll: () => [], getElementById: element, createElement: node,
+      querySelectorAll: (selector) => selector.startsWith("[") ? [] : [...elements.values()].filter((entry) => selector.split(",").includes(entry.tagName)),
+      getElementById: element, createElement: node, createTextNode: (text) => { const created = node("#text"); created.textContent = text; return created; },
     },
     renderedRuns: [],
     historyRenderCount: 0,
@@ -678,5 +713,380 @@ test("saving a deliberate API-host override uses current keys and survives reloa
     const restored = harness.dashboard.restoreConnectionSettings(defaults);
     assert.equal(restored.baseUrl, formerBaseUrl);
     assert.equal(restored.bidBaseUrl, formerBaseUrl);
+  }
+});
+
+const workflowLabels = {
+  auction_only: "Only run auction",
+  auction_bid: "Run auction and place bid",
+  auction_bid_over: "Run auction, place bid and mark over",
+};
+const syntheticBidToken = "synthetic-ui-bid-token-secret";
+const syntheticDeviceId = "synthetic-ui-device-secret";
+
+function prepareWorkflow(harness, type = "live") {
+  prepareRouting(harness);
+  const initial = presets.find((preset) => preset.id === "live");
+  harness.elements.get("payload-json").value = JSON.stringify(initial.payload);
+  harness.elements.get("headers-json").value = JSON.stringify(initial.headers);
+  harness.elements.get("bid-json").value = JSON.stringify(initial.bidPayload);
+  harness.dashboard.selectType(type);
+  harness.elements.get("car-ids").value = "123";
+  const operator = harness.elements.get("parameter-dealer_engine_user");
+  if (type !== "live" && operator?.required) {
+    operator.value = "operator@example.com";
+    operator.trigger("input");
+  }
+}
+
+function chooseWorkflow(harness, workflow, { token = "", deviceId = "", stepDelay = "1" } = {}) {
+  harness.elements.get("workflow").value = workflow;
+  harness.elements.get("step-delay").value = stepDelay;
+  harness.elements.get("bid-token").value = token;
+  harness.elements.get("bid-device-id").value = deviceId;
+  harness.dashboard.updateWorkflow();
+}
+
+function workflowPreview(config) {
+  const endpoint = config.type === "live" ? "/internal/v1/auction" : "/v1/requestBid";
+  const auction = { step: "auction", label: "Run auction", url: liveBaseUrl + endpoint, headers: { "Content-Type": "application/json" }, payload: { ...config.payload, carId: 123 } };
+  const steps = [auction];
+  if (config.workflow !== "auction_only") {
+    steps.push({ step: "bid", label: "Place bid", url: liveBaseUrl + "/v1/bid", headers: { Authorization: "[redacted]", "x-device-id": "[redacted]" }, payload: { ...config.bid.payload, carId: 123, tokenNo: "[redacted]" } });
+    if (config.workflow === "auction_bid_over") steps.push({ step: "over", label: "Mark auction over", url: liveBaseUrl + "/v1/auction/trigger/over", headers: {}, payload: { carId: 123, tokenNo: "[redacted]" } });
+  }
+  return { name: "Synthetic auction", type: config.type, workflow: config.workflow, count: 1, carIds: ["123"], duplicateCount: 0, delaySeconds: config.delaySeconds, stepDelaySeconds: config.stepDelaySeconds, timeoutSeconds: config.timeoutSeconds, verifyTls: config.verifyTls, requests: [{ ...auction, steps }] };
+}
+
+function completedWorkflowRun(workflow = "auction_bid_over") {
+  return { id: "synthetic-workflow-run", name: "Synthetic auction", type: "live", workflow, status: "completed", dryRun: false, startedAt: "2026-12-29T10:00:00Z", finishedAt: "2026-12-29T10:00:01Z", total: 1, processed: 1, succeeded: 1, failed: 0, simulated: 0, remaining: 0, results: [] };
+}
+
+function renderedText(harness) {
+  return [...harness.elements.values()].map((entry) => entry.textContent).join("\n");
+}
+
+test("auction-only mode omits hidden bid credentials and payload from its configuration", () => {
+  const harness = browserHarness();
+  prepareWorkflow(harness);
+  chooseWorkflow(harness, "auction_only", { token: syntheticBidToken, deviceId: syntheticDeviceId });
+  harness.elements.get("bid-json").value = "invalid hidden bid JSON";
+  const config = harness.dashboard.configInput();
+  assert.equal(config.workflow, "auction_only");
+  assert.equal(config.stepDelaySeconds, 1);
+  assert.equal(Object.hasOwn(config, "bid"), false);
+  assert.equal(JSON.stringify(config).includes(syntheticBidToken), false);
+  assert.equal(JSON.stringify(config).includes(syntheticDeviceId), false);
+  assert.equal(harness.elements.get("bid-fields").hidden, true);
+  assert.equal(harness.elements.get("summary-workflow").textContent, workflowLabels.auction_only);
+  assert.equal(harness.elements.get("summary-step-delay").textContent, "—");
+});
+
+test("both chained workflows collect session credentials and preserve false bid flags for every auction type", async () => {
+  for (const type of ["live", "ocb", "c2d"]) {
+    for (const workflow of ["auction_bid", "auction_bid_over"]) {
+      const harness = browserHarness();
+      prepareWorkflow(harness, type);
+      harness.dashboard.bindEvents();
+      chooseWorkflow(harness, workflow, { token: syntheticBidToken, deviceId: syntheticDeviceId, stepDelay: "0" });
+      const payload = JSON.parse(harness.elements.get("bid-json").value);
+      assert.equal(payload.oneClickBuy, true);
+      Object.assign(payload, { highestBidder: false, isMaxBid: false, isParticipated: false, extraSetting: "preserved" });
+      harness.elements.get("bid-json").value = JSON.stringify(payload);
+      harness.dashboard.renderBidParameters();
+      harness.elements.get("bid-amount").value = "560000";
+      await harness.elements.get("bid-amount").trigger("input");
+      const config = harness.dashboard.configInput();
+      assert.equal(config.type, type);
+      assert.equal(config.workflow, workflow);
+      assert.equal(config.stepDelaySeconds, 0);
+      assert.equal(config.bid.token, syntheticBidToken);
+      assert.equal(config.bid.deviceId, syntheticDeviceId);
+      assert.equal(config.bid.payload.bidAmount, 560000);
+      for (const flag of ["highestBidder", "isMaxBid", "isParticipated"]) assert.equal(config.bid.payload[flag], false);
+      assert.equal(config.bid.payload.oneClickBuy, true);
+      assert.equal(config.bid.payload.extraSetting, "preserved");
+      assert.equal(harness.elements.get("bid-fields").hidden, false);
+      assert.equal(harness.elements.get("summary-workflow").textContent, workflowLabels[workflow]);
+      assert.equal(harness.elements.get("summary-step-delay").textContent, "0 seconds");
+      harness.dashboard.fillSettings();
+      await harness.elements.get("settings-form").trigger("submit", { preventDefault() {} });
+      assert.equal(JSON.stringify(harness.storage).includes(syntheticBidToken), false);
+      assert.equal(JSON.stringify(harness.storage).includes(syntheticDeviceId), false);
+      assert.equal(renderedText(harness).includes(syntheticBidToken), false);
+      assert.equal(renderedText(harness).includes(syntheticDeviceId), false);
+    }
+  }
+});
+
+test("per-type in-memory drafts retain workflow, zero step delay, bid edits, and separate credentials", () => {
+  const harness = browserHarness();
+  prepareWorkflow(harness);
+  const entries = [
+    { type: "live", workflow: "auction_bid", amount: 510000, stepDelay: "0" },
+    { type: "ocb", workflow: "auction_bid_over", amount: 520000, stepDelay: "2" },
+    { type: "c2d", workflow: "auction_only", amount: 530000, stepDelay: "0" },
+  ];
+  for (const entry of entries) {
+    harness.dashboard.selectType(entry.type);
+    chooseWorkflow(harness, entry.workflow, { token: syntheticBidToken + entry.type, deviceId: syntheticDeviceId + entry.type, stepDelay: entry.stepDelay });
+    const payload = JSON.parse(harness.elements.get("bid-json").value);
+    Object.assign(payload, { bidAmount: entry.amount, highestBidder: false, isMaxBid: false, isParticipated: false });
+    harness.elements.get("bid-json").value = JSON.stringify(payload);
+    harness.dashboard.renderBidParameters();
+  }
+  for (const entry of entries) {
+    harness.dashboard.selectType(entry.type);
+    assert.equal(harness.elements.get("workflow").value, entry.workflow);
+    assert.equal(harness.elements.get("step-delay").value, entry.stepDelay);
+    assert.equal(harness.elements.get("bid-amount").value, String(entry.amount));
+    assert.equal(harness.elements.get("bid-token").value, syntheticBidToken + entry.type);
+    assert.equal(harness.elements.get("bid-device-id").value, syntheticDeviceId + entry.type);
+    const payload = JSON.parse(harness.elements.get("bid-json").value);
+    for (const flag of ["highestBidder", "isMaxBid", "isParticipated"]) assert.equal(payload[flag], false);
+  }
+  assert.equal(Object.keys(harness.storage).length, 0);
+});
+
+test("workflow validation accepts step-delay limits and rejects invalid modes and delays", () => {
+  const harness = browserHarness();
+  prepareWorkflow(harness);
+  chooseWorkflow(harness, "auction_bid");
+  for (const value of ["0", "0.5", "60"]) {
+    harness.elements.get("step-delay").value = value;
+    assert.equal(harness.dashboard.configInput().stepDelaySeconds, Number(value));
+  }
+  for (const value of ["", " ", "-1", "60.1", "Infinity", "not a number"]) {
+    harness.elements.get("step-delay").value = value;
+    assert.throws(() => harness.dashboard.configInput(), /step delay/i, value);
+  }
+  harness.elements.get("step-delay").value = "1";
+  harness.elements.get("workflow").value = "unsupported-workflow";
+  assert.throws(() => harness.dashboard.configInput(), /workflow/i);
+});
+
+test("chained workflow validation rejects malformed bid JSON and invalid bid amounts", () => {
+  const harness = browserHarness();
+  prepareWorkflow(harness);
+  chooseWorkflow(harness, "auction_bid_over");
+  const payload = JSON.parse(harness.elements.get("bid-json").value);
+  for (const value of ["broken", "[]", "null"]) {
+    harness.elements.get("bid-json").value = value;
+    assert.throws(() => harness.dashboard.configInput(), /bid payload/i);
+  }
+  for (const amount of [0, -1, "540000", null]) {
+    harness.elements.get("bid-json").value = JSON.stringify({ ...payload, bidAmount: amount });
+    assert.throws(() => harness.dashboard.configInput(), /positive bid amount/i);
+  }
+  harness.elements.get("bid-json").value = JSON.stringify(payload);
+  const config = harness.dashboard.configInput();
+  assert.equal(config.bid.token, "");
+  assert.equal(config.bid.deviceId, "");
+});
+
+test("review shows a redacted step plan and launch retains the frozen credentials and payload", async () => {
+  const calls = [];
+  const run = completedWorkflowRun();
+  const harness = browserHarness({ handle: async (requestPath, options) => {
+    if (requestPath === "/api/preview") {
+      const input = JSON.parse(options.body);
+      calls.push({ path: requestPath, input });
+      return Response.json(workflowPreview(input));
+    }
+    if (requestPath === "/api/runs" && options.method === "POST") {
+      calls.push({ path: requestPath, input: JSON.parse(options.body) });
+      return Response.json(run, { status: 201 });
+    }
+    assert.equal(requestPath, "/api/runs");
+    return Response.json({ runs: [run] });
+  } });
+  prepareWorkflow(harness);
+  chooseWorkflow(harness, "auction_bid_over", { token: syntheticBidToken, deviceId: syntheticDeviceId, stepDelay: "0" });
+  const originalBid = JSON.parse(harness.elements.get("bid-json").value);
+  await harness.dashboard.review({ preventDefault() {} });
+  assert.equal(harness.elements.get("form-error").textContent, "");
+  assert.equal(harness.elements.get("review-dialog").open, true);
+  const planText = harness.elements.get("review-steps").textContent;
+  assert.match(planText, /Run auction/);
+  assert.match(planText, /Place bid/);
+  assert.match(planText, /Mark auction over/);
+  assert.match(planText, /\/v1\/auction\/trigger\/over/);
+  assert.match(planText, /\[redacted\]/i);
+  assert.match(harness.elements.get("review-intro").textContent, /Run auction, place bid and mark over/);
+  assert.equal(harness.elements.get("review-url").textContent, liveBaseUrl + "/internal/v1/auction");
+  assert.equal(renderedText(harness).includes(syntheticBidToken), false);
+  assert.equal(renderedText(harness).includes(syntheticDeviceId), false);
+  chooseWorkflow(harness, "auction_only", { token: "replacement-ui-token", deviceId: "replacement-ui-device", stepDelay: "9" });
+  harness.elements.get("bid-json").value = JSON.stringify({ ...originalBid, bidAmount: 999999 });
+  await harness.dashboard.launch(false);
+  assert.equal(harness.elements.get("review-error").textContent, "");
+  assert.equal(calls.length, 2);
+  const launched = calls[1].input;
+  assert.equal(launched.workflow, "auction_bid_over");
+  assert.equal(launched.stepDelaySeconds, 0);
+  assert.equal(launched.bid.token, syntheticBidToken);
+  assert.equal(launched.bid.deviceId, syntheticDeviceId);
+  assert.deepEqual(launched.bid.payload, originalBid);
+  assert.equal(launched.dryRun, false);
+  assert.equal(JSON.stringify(harness.storage).includes(syntheticBidToken), false);
+});
+
+test("blank bid credentials can be reviewed and dry run for all auction types", async () => {
+  for (const type of ["live", "ocb", "c2d"]) {
+    const posts = [];
+    const run = { ...completedWorkflowRun("auction_bid"), type, dryRun: true };
+    const harness = browserHarness({ handle: async (requestPath, options) => {
+      if (requestPath === "/api/preview") return Response.json(workflowPreview(JSON.parse(options.body)));
+      if (options.method === "POST") {
+        assert.equal(requestPath, "/api/runs");
+        posts.push(JSON.parse(options.body));
+        return Response.json(run, { status: 201 });
+      }
+      return Response.json({ runs: [run] });
+    } });
+    prepareWorkflow(harness, type);
+    chooseWorkflow(harness, "auction_bid");
+    await harness.dashboard.review({ preventDefault() {} });
+    assert.equal(harness.elements.get("form-error").textContent, "");
+    assert.equal(harness.elements.get("review-dialog").open, true);
+    assert.match(harness.elements.get("review-warning").textContent, /dry run/i);
+    await harness.dashboard.launch(true);
+    assert.equal(harness.elements.get("review-error").textContent, "");
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].bid.token, "");
+    assert.equal(posts[0].bid.deviceId, "");
+    assert.equal(posts[0].dryRun, true);
+  }
+});
+
+test("step details display successful, failed, and skipped outcomes as redacted DOM text", () => {
+  const harness = browserHarness();
+  prepareWorkflow(harness);
+  chooseWorkflow(harness, "auction_bid_over", { token: syntheticBidToken, deviceId: syntheticDeviceId });
+  const at = "2026-12-29T10:00:01Z";
+  const unsafeText = "<img src=x onerror=synthetic()>";
+  const step = (name, status, statusCode, response, error) => ({ step: name, label: { auction: "Run auction", bid: "Place bid", over: "Mark auction over" }[name], status, statusCode, response, error, elapsedMs: 10, at, request: { url: liveBaseUrl + (name === "over" ? "/v1/auction/trigger/over" : "/v1/" + name), headers: { Authorization: syntheticBidToken, "x-device-id": syntheticDeviceId }, payload: { carId: 123, tokenNo: syntheticBidToken } } });
+  const result = { carId: "123", status: "error", statusCode: 412, elapsedMs: 30, at, request: { url: liveBaseUrl + "/internal/v1/auction" }, response: unsafeText + " " + syntheticBidToken, error: "Bid failed: " + syntheticDeviceId, steps: [
+    step("auction", "success", 201, "Auction accepted", null),
+    step("bid", "error", 412, unsafeText + " " + syntheticBidToken, "Bid rejected"),
+    step("over", "skipped", null, "", "Skipped because bid failed"),
+  ] };
+  harness.dashboard.appendResult(result);
+  const button = harness.elements.get("results-body").querySelector("button");
+  button.click();
+  assert.equal(harness.elements.get("detail-dialog").open, true);
+  const details = harness.elements.get("detail-steps");
+  assert.match(details.textContent, /Run auction/);
+  assert.match(details.textContent, /Place bid/);
+  assert.match(details.textContent, /Mark auction over/);
+  assert.match(details.textContent, /201/);
+  assert.match(details.textContent, /412/);
+  assert.match(details.textContent, /skipped/i);
+  assert.match(details.textContent, /Bid rejected/);
+  assert.match(details.textContent, /Skipped because bid failed/);
+  assert.equal(details.textContent.includes(unsafeText), true);
+  assert.equal(details.querySelectorAll("img").length, 0);
+  assert.equal(renderedText(harness).includes(syntheticBidToken), false);
+  assert.equal(renderedText(harness).includes(syntheticDeviceId), false);
+});
+
+test("execution captions and history name each workflow including legacy auction-only runs", () => {
+  const harness = browserHarness({ renderRuns: true, renderHistory: true });
+  prepareWorkflow(harness);
+  for (const workflow of [undefined, "auction_only", "auction_bid", "auction_bid_over"]) {
+    const run = completedWorkflowRun(workflow);
+    if (workflow === undefined) delete run.workflow;
+    harness.dashboard.showRun(run);
+    assert.equal(harness.elements.get("run-caption").textContent.includes(workflowLabels[workflow || "auction_only"]), true);
+    harness.dashboard.state.runs = [run];
+    harness.dashboard.renderHistory();
+    assert.equal(harness.elements.get("history-body").textContent.includes(workflowLabels[workflow || "auction_only"]), true);
+  }
+});
+
+test("ending a session clears password controls, every type's draft credentials, and the reviewed snapshot", async () => {
+  const harness = browserHarness({ handle: async (requestPath) => {
+    assert.equal(requestPath, "/api/shutdown");
+    return Response.json({ stopped: true });
+  } });
+  prepareWorkflow(harness);
+  for (const type of ["live", "ocb", "c2d"]) {
+    harness.dashboard.selectType(type);
+    chooseWorkflow(harness, "auction_bid", { token: syntheticBidToken + type, deviceId: syntheticDeviceId + type });
+    harness.dashboard.saveDraft();
+  }
+  harness.dashboard.state.reviewed = harness.dashboard.configInput();
+  await harness.dashboard.quitApp();
+  assert.equal(harness.dashboard.state.stopped, true);
+  assert.equal(harness.elements.get("bid-token").value, "");
+  assert.equal(harness.elements.get("bid-device-id").value, "");
+  assert.equal(harness.dashboard.state.reviewed, null);
+  for (const draft of Object.values(harness.dashboard.state.drafts)) {
+    assert.equal(draft.bidToken, "");
+    assert.equal(draft.deviceId, "");
+  }
+  assert.equal(JSON.stringify(harness.dashboard.state.drafts).includes(syntheticBidToken), false);
+  assert.equal(JSON.stringify(harness.dashboard.state.drafts).includes(syntheticDeviceId), false);
+});
+
+test("canceling End session preserves credentials and a reviewed plan without sending a request", async () => {
+  const harness = browserHarness({ confirm: false });
+  prepareWorkflow(harness);
+  chooseWorkflow(harness, "auction_bid", { token: syntheticBidToken, deviceId: syntheticDeviceId });
+  harness.dashboard.saveDraft();
+  harness.dashboard.state.reviewed = harness.dashboard.configInput();
+  await harness.dashboard.quitApp();
+  assert.equal(harness.dashboard.state.stopped, false);
+  assert.equal(harness.elements.get("bid-token").value, syntheticBidToken);
+  assert.equal(harness.elements.get("bid-device-id").value, syntheticDeviceId);
+  assert.equal(harness.dashboard.state.reviewed.bid.token, syntheticBidToken);
+  assert.equal(harness.browserCalls.length, 0);
+});
+
+test("ending either session clears credentials supplied only through advanced editors and retains empty draft objects", async () => {
+  for (const browser of [false, true]) {
+    const shutdown = async (requestPath) => {
+      assert.equal(requestPath, "/api/shutdown");
+      return Response.json({ stopped: true });
+    };
+    const harness = browser ? browserHarness({ handle: shutdown }) : dashboardHarness([], { fetch: shutdown });
+    prepareWorkflow(harness);
+    const drafts = harness.dashboard.state.drafts;
+    const draftReferences = new Map();
+    const advancedSecrets = [];
+    for (const type of ["live", "ocb", "c2d"]) {
+      harness.dashboard.selectType(type);
+      chooseWorkflow(harness, "auction_bid");
+      const secrets = [`synthetic-advanced-payload-${type}`, `synthetic-advanced-header-${type}`, `synthetic-advanced-bid-${type}`];
+      advancedSecrets.push(...secrets);
+      const payload = JSON.parse(harness.elements.get("payload-json").value);
+      harness.elements.get("payload-json").value = JSON.stringify({ ...payload, credential: secrets[0] });
+      harness.elements.get("headers-json").value = JSON.stringify({ "Content-Type": "application/json", Authorization: `Bearer ${secrets[1]}` });
+      const bidPayload = JSON.parse(harness.elements.get("bid-json").value);
+      harness.elements.get("bid-json").value = JSON.stringify({ ...bidPayload, tokenNo: secrets[2] });
+      harness.dashboard.saveDraft();
+    }
+    for (const [type, draft] of Object.entries(drafts)) draftReferences.set(type, draft);
+    assert.equal(harness.elements.get("bid-token").value, "");
+    assert.equal(harness.elements.get("bid-device-id").value, "");
+    for (const secret of advancedSecrets) assert.equal(JSON.stringify(drafts).includes(secret), true);
+    harness.dashboard.state.reviewed = { headers: JSON.parse(harness.elements.get("headers-json").value), bid: { payload: JSON.parse(harness.elements.get("bid-json").value) } };
+
+    await harness.dashboard.quitApp();
+
+    assert.equal(harness.dashboard.state.stopped, true);
+    assert.equal(harness.dashboard.state.reviewed, null);
+    for (const id of ["payload-json", "headers-json", "bid-json"]) assert.equal(harness.elements.get(id).value, "", `${browser ? "browser" : "desktop"} editor ${id}`);
+    assert.equal(harness.dashboard.state.drafts, drafts);
+    assert.deepEqual(Object.keys(drafts).sort(), ["c2d", "live", "ocb"]);
+    for (const [type, draft] of Object.entries(drafts)) {
+      assert.equal(draft, draftReferences.get(type));
+      for (const field of ["payload", "headers", "bidPayload"]) assert.equal(draft[field], "", `${type}.${field}`);
+      assert.equal(draft.workflow, "auction_bid");
+    }
+    for (const secret of advancedSecrets) {
+      assert.equal(JSON.stringify(drafts).includes(secret), false);
+      assert.equal(JSON.stringify(harness.storage).includes(secret), false);
+    }
   }
 });

@@ -10,6 +10,11 @@
   const state = { presets: [], defaults: null, settings: null, type: "live", drafts: {}, runs: [], run: null, activeId: null, reviewed: null, poll: null, polling: false, stopped: false, cancelRequested: new Set(), renderedRun: null, renderedRows: 0 };
   const names = { live: "Live auction", ocb: "OCB auction", c2d: "Touch & Buy (C2D)" };
   const typeLabels = { live: "LIVE", ocb: "OCB", c2d: "C2D" };
+  const workflowLabels = {
+    auction_only: "Only run auction",
+    auction_bid: "Run auction and place bid",
+    auction_bid_over: "Run auction, place bid and mark over",
+  };
   const bidParameterSpecs = [
     { key: "requestedHb", label: "Requested highest bid", unit: "₹", min: 0 },
     { key: "requestedC24Quote", label: "Requested C24 quote", unit: "₹", min: 0 },
@@ -37,12 +42,12 @@
   function notice(id, message, kind) {
     const node = $(id);
     node.hidden = !message;
-    node.textContent = message || "";
+    node.textContent = redactedText(message || "");
     if (kind) node.className = `notice ${kind} compact`;
   }
   function toast(message) {
     clearTimeout(toastTimer);
-    $("toast").textContent = message;
+    $("toast").textContent = redactedText(message);
     $("toast").hidden = false;
     toastTimer = setTimeout(() => { $("toast").hidden = true; }, 4200);
   }
@@ -107,6 +112,46 @@
     if (!value || Array.isArray(value) || typeof value !== "object") throw new Error(`${name} must be a JSON object.`);
     return value;
   }
+  function workflowName(value) { return workflowLabels[value] || workflowLabels.auction_only; }
+  function currentWorkflow() { return $("workflow").value || "auction_only"; }
+  function runWorkflow(run) { return run.workflow || run.config?.workflow || "auction_only"; }
+  function redactedText(value) {
+    let text = String(value ?? "");
+    const credentials = [state.reviewed?.bid, ...Object.values(state.drafts).map((draft) => ({ token: draft.bidToken, deviceId: draft.deviceId })), { token: $("bid-token")?.value, deviceId: $("bid-device-id")?.value }];
+    for (const credential of credentials) {
+      for (const raw of [credential?.token, credential?.deviceId]) {
+        if (typeof raw !== "string" || !raw.trim()) continue;
+        for (const secret of new Set([raw.trim(), raw.trim().replace(/^Bearer\s+/i, "")])) {
+          if (secret) text = text.split(secret).join("[redacted]");
+        }
+      }
+    }
+    return text;
+  }
+  function displayJson(value) {
+    return redactedText(JSON.stringify(value, (key, entry) => /^(authorization|token|tokenNo|deviceId|x[-_]?device[-_]?id)$/i.test(key) && typeof entry === "string" && entry ? "[redacted]" : entry, 2));
+  }
+  function renderBidParameters() {
+    let payload;
+    try { payload = readObject($("bid-json").value, "Bid payload"); } catch (_) { payload = {}; }
+    $("bid-amount").value = typeof payload.bidAmount === "number" ? payload.bidAmount : "";
+  }
+  function updateWorkflow() {
+    const chained = currentWorkflow() !== "auction_only";
+    $("bid-fields").hidden = !chained;
+    $("step-delay-field").hidden = !chained;
+    updateSummary();
+  }
+  function clearSessionCredentials() {
+    $("bid-token").value = "";
+    $("bid-device-id").value = "";
+    for (const id of ["payload-json", "headers-json", "bid-json"]) $(id).value = "";
+    for (const draft of Object.values(state.drafts)) {
+      draft.bidToken = ""; draft.deviceId = "";
+      draft.payload = ""; draft.headers = ""; draft.bidPayload = "";
+    }
+    state.reviewed = null;
+  }
   function idInfo() {
     const tokens = $("car-ids").value.trim().split(/[\s,;]+/).filter(Boolean);
     const invalid = tokens.filter((value) => !/^[0-9]{1,20}$/.test(value) || /^0+$/.test(value));
@@ -120,6 +165,8 @@
     $("summary-cars").textContent = info.count.toLocaleString();
     $("summary-delay").textContent = $("delay").value ? seconds($("delay").value) : "—";
     $("summary-timeout").textContent = $("timeout").value ? seconds($("timeout").value) : "—";
+    $("summary-workflow").textContent = workflowName(currentWorkflow());
+    $("summary-step-delay").textContent = currentWorkflow() === "auction_only" ? "—" : seconds($("step-delay").value);
     const verifyTls = browserMode || state.settings.verifyTls;
     $("summary-tls").textContent = verifyTls ? "Enabled" : "Disabled";
     $("summary-tls").className = verifyTls ? "text-success" : "text-danger";
@@ -136,7 +183,7 @@
   }
   function saveDraft() {
     if (!state.presets.length) return;
-    state.drafts[state.type] = { carIds: $("car-ids").value, payload: $("payload-json").value, headers: $("headers-json").value };
+    state.drafts[state.type] = { carIds: $("car-ids").value, payload: $("payload-json").value, headers: $("headers-json").value, workflow: currentWorkflow(), stepDelaySeconds: $("step-delay").value, bidToken: $("bid-token").value, deviceId: $("bid-device-id").value, bidPayload: $("bid-json").value };
   }
   function renderParameters() {
     const target = $("parameter-fields");
@@ -191,6 +238,11 @@
     $("car-ids").value = draft?.carIds || "";
     $("payload-json").value = draft?.payload || JSON.stringify(preset.payload, null, 2);
     $("headers-json").value = draft?.headers || JSON.stringify(preset.headers, null, 2);
+    $("workflow").value = draft?.workflow || "auction_only";
+    $("step-delay").value = draft?.stepDelaySeconds ?? state.defaults.stepDelaySeconds ?? 1;
+    $("bid-token").value = draft?.bidToken || "";
+    $("bid-device-id").value = draft?.deviceId || "";
+    $("bid-json").value = draft?.bidPayload || JSON.stringify(preset.bidPayload || {}, null, 2);
     for (const card of document.querySelectorAll("[data-type]")) {
       const selected = card.dataset.type === type;
       card.classList.toggle("selected", selected);
@@ -201,7 +253,8 @@
     $("summary-type-badge").className = `summary-type-badge ${type}`;
     $("summary-operation").textContent = type === "live" ? "Start auction" : "Request bid";
     renderParameters();
-    updateSummary();
+    renderBidParameters();
+    updateWorkflow();
     notice("form-error", "");
   }
   function setView(view, focus = true) {
@@ -241,7 +294,17 @@
       if (input.type === "number" && (!input.value || !Number.isFinite(Number(input.value)) || Number(input.value) < 0)) throw new Error("Enter a valid, nonnegative value for each numeric auction parameter.");
       if (input.type === "text" && input.required && !input.value.trim()) throw new Error("Complete each required auction parameter.");
     }
-    return { type: state.type, carIds: $("car-ids").value, baseUrl: currentBaseUrl(), delaySeconds: Number(delay), timeoutSeconds: Number(timeout), verifyTls: browserMode || state.settings.verifyTls, payload: readObject($("payload-json").value, "Payload"), headers: readObject($("headers-json").value, "Headers") };
+    const workflow = currentWorkflow();
+    if (!Object.hasOwn(workflowLabels, workflow)) throw new Error("Choose a valid auction workflow.");
+    const stepDelay = $("step-delay").value || (workflow === "auction_only" ? "1" : "");
+    if (stepDelay.trim() === "" || !Number.isFinite(Number(stepDelay)) || Number(stepDelay) < 0 || Number(stepDelay) > 60) throw new Error("Step delay must be a number from 0 to 60 seconds.");
+    const input = { type: state.type, carIds: $("car-ids").value, baseUrl: currentBaseUrl(), workflow, stepDelaySeconds: Number(stepDelay), delaySeconds: Number(delay), timeoutSeconds: Number(timeout), verifyTls: browserMode || state.settings.verifyTls, payload: readObject($("payload-json").value, "Payload"), headers: readObject($("headers-json").value, "Headers") };
+    if (workflow !== "auction_only") {
+      const payload = readObject($("bid-json").value, "Bid payload");
+      if (typeof payload.bidAmount !== "number" || !Number.isFinite(payload.bidAmount) || payload.bidAmount <= 0) throw new Error("Enter a positive bid amount.");
+      input.bid = { token: $("bid-token").value.trim(), deviceId: $("bid-device-id").value.trim(), payload };
+    }
+    return input;
   }
   async function review(event) {
     event.preventDefault();
@@ -252,20 +315,30 @@
       const input = configInput();
       const preview = await json("/api/preview", input);
       state.reviewed = copy(input);
-      $("review-intro").textContent = `${preview.name} · ${preview.count} ${preview.count === 1 ? "car" : "cars"} · One request per car`;
+      $("review-intro").textContent = `${preview.name} · ${workflowName(preview.workflow || input.workflow)} · ${preview.count} ${preview.count === 1 ? "car" : "cars"}`;
       $("review-url").textContent = preview.requests[0].url;
       $("preview-car").textContent = `CAR ${preview.carIds[0]}`;
-      $("preview-json").textContent = JSON.stringify(preview.requests[0].payload, null, 2);
+      $("preview-json").textContent = displayJson(preview.requests[0].payload);
+      const plan = $("review-steps");
+      plan.replaceChildren();
+      const firstRequest = preview.requests[0];
+      const steps = firstRequest.steps || [{ step: "auction", label: "Run auction", ...firstRequest }];
+      for (const [index, step] of steps.entries()) {
+        const section = el("section", "workflow-step");
+        section.append(el("h3", "", `${index + 1}. ${step.label || step.step}`), el("p", "step-destination", `POST ${step.url}`), el("pre", "json-preview", displayJson({ headers: step.headers, payload: step.payload })));
+        plan.append(section);
+      }
       $("review-ids-list").textContent = preview.carIds.join(", ");
       $("timestamp-note").hidden = preview.type !== "live";
       const facts = $("review-facts");
       facts.replaceChildren();
-      for (const [label, value] of [["Request interval", seconds(preview.delaySeconds)], ["Timeout", seconds(preview.timeoutSeconds)], ["Certificate check", preview.verifyTls ? "Enabled" : "Disabled"]]) {
+      for (const [label, value] of [["Between cars", seconds(preview.delaySeconds)], ["Between steps", input.workflow === "auction_only" ? "—" : seconds(preview.stepDelaySeconds ?? input.stepDelaySeconds)], ["Timeout", seconds(preview.timeoutSeconds)], ["Certificate check", preview.verifyTls ? "Enabled" : "Disabled"]]) {
         const group = el("div"); group.append(el("dt", "", label), el("dd", "", value)); facts.append(group);
       }
       const warnings = [];
       if (preview.duplicateCount) warnings.push(`${preview.duplicateCount} duplicate ${preview.duplicateCount === 1 ? "ID was" : "IDs were"} removed. Each car will run once.`);
       if (!preview.verifyTls) warnings.push("Server certificate verification is disabled.");
+      if (input.workflow !== "auction_only" && !input.bid.token) warnings.push("A bid token is needed for a real workflow. You can dry run this plan without one.");
       notice("review-warning", warnings.join(" "));
       notice("review-error", "");
       $("review-dialog").showModal();
@@ -294,7 +367,7 @@
     finally { setLaunching(false); }
   }
   function resultStatus(status) {
-    return { success: ["success", "HTTP accepted"], error: ["error", "Error"], simulated: ["simulated", "Simulated"] }[status] || ["neutral", status];
+    return { success: ["success", "Succeeded"], error: ["error", "Error"], skipped: ["neutral", "Skipped"], simulated: ["simulated", "Simulated"] }[status] || ["neutral", status];
   }
   function runStatus(run) {
     if (run.error) return ["error", "Stopped with error"];
@@ -311,10 +384,26 @@
     $("detail-title").textContent = `Car ${result.carId}`;
     const [, label] = resultStatus(result.status);
     $("detail-summary").textContent = `${label} · ${result.statusCode == null ? "No HTTP response" : `HTTP ${result.statusCode}`} · ${result.elapsedMs} ms · ${displayDate(result.at)}`;
-    $("detail-request").textContent = JSON.stringify(result.request, null, 2);
+    $("detail-request").textContent = displayJson(result.request);
     let response = result.response || "No response body.";
     try { response = JSON.stringify(JSON.parse(response), null, 2); } catch (_) { /* Non-JSON response is displayed as text. */ }
-    $("detail-response").textContent = result.error ? `${result.error}\n\n${response}` : response;
+    $("detail-response").textContent = redactedText(result.error ? `${result.error}\n\n${response}` : response);
+    const target = $("detail-steps");
+    target.replaceChildren();
+    for (const [index, step] of (result.steps || []).entries()) {
+      const section = el("section", "workflow-step");
+      const [kind, status] = resultStatus(step.status);
+      const heading = el("h3", "", `${index + 1}. ${step.label || step.step} `);
+      heading.append(el("span", `status-chip ${kind}`, status));
+      section.append(heading, el("p", "field-hint", `${step.statusCode == null ? "No HTTP response" : `HTTP ${step.statusCode}`} · ${step.elapsedMs ?? 0} ms`));
+      if (step.error) section.append(el("p", `notice ${step.status === "error" ? "error" : "info"} compact`, redactedText(step.error)));
+      section.append(el("h4", "", "Request"), el("pre", "json-preview", displayJson(step.request || { url: step.url, headers: step.headers, payload: step.payload })));
+      let body = step.response || "No response body.";
+      try { body = displayJson(JSON.parse(body)); } catch (_) { body = redactedText(body); }
+      section.append(el("h4", "", "Response"), el("pre", "json-preview", body));
+      target.append(section);
+    }
+    target.hidden = !result.steps?.length;
     $("detail-dialog").showModal();
   }
   function appendResult(result) {
@@ -322,8 +411,18 @@
     const [kind, label] = resultStatus(result.status);
     row.append(el("td", "", result.carId));
     const status = el("td"); status.append(el("span", `status-chip ${kind}`, label)); row.append(status);
+    if (result.steps?.length) {
+      const stages = el("div", "result-steps");
+      for (const step of result.steps) {
+        const [stepKind, stepStatus] = resultStatus(step.status);
+        stages.append(el("span", `status-chip ${stepKind}`, `${step.label || step.step}: ${stepStatus}${step.statusCode == null ? "" : ` (${step.statusCode})`}`));
+      }
+      status.append(stages);
+    }
     row.append(el("td", "", result.statusCode == null ? "—" : String(result.statusCode)), el("td", "", `${result.elapsedMs} ms`));
-    const response = el("td", "response-cell", (result.error || result.response || "Empty response").replace(/\s+/g, " ").slice(0, 200));
+    const failedStep = result.steps?.find((step) => step.status === "error");
+    const message = result.error || (failedStep && `${failedStep.label || failedStep.step}: ${failedStep.error || failedStep.response || "Step failed"}`) || result.response || "Empty response";
+    const response = el("td", "response-cell", redactedText(message).replace(/\s+/g, " ").slice(0, 200));
     row.append(response);
     const details = el("td"); const button = el("button", "text-button", "View details"); button.type = "button"; button.setAttribute("aria-label", `View request details for car ${result.carId}`); button.addEventListener("click", () => showDetail(result)); details.append(button); row.append(details);
     $("results-body").append(row);
@@ -333,7 +432,7 @@
     const [kind, label] = runStatus(run);
     $("run-state").className = `status-chip ${kind}`;
     $("run-state").textContent = label;
-    $("run-caption").textContent = `${run.name} · ${run.dryRun ? "Dry run" : "API run"} · Started ${displayDate(run.startedAt)}`;
+    $("run-caption").textContent = `${run.name} · ${workflowName(runWorkflow(run))} · ${run.dryRun ? "Dry run" : "API run"} · Started ${displayDate(run.startedAt)}`;
     $("run-statistics").hidden = false;
     $("progress-wrap").hidden = false;
     $("results-empty").hidden = run.processed > 0;
@@ -353,7 +452,7 @@
     if (state.cancelRequested.has(run.id) && run.status === "running") caption = "Stopping queued requests. An in-flight API request may finish before the run stops.";
     if (run.status === "cancelled") caption = `${run.processed} cars processed; ${run.remaining} queued cars were not sent.`;
     if (run.error) caption = run.error;
-    $("run-progress-caption").textContent = caption;
+    $("run-progress-caption").textContent = redactedText(caption);
     $("cancel-run").hidden = run.status !== "running";
     $("cancel-run").disabled = state.cancelRequested.has(run.id);
     $("export-csv").disabled = false;
@@ -369,6 +468,7 @@
     $("history-body").replaceChildren();
     for (const run of state.runs) {
       const row = el("tr"); const title = el("td", "history-type", run.name); title.append(el("small", "", run.id.slice(0, 12))); row.append(title, el("td", "", displayDate(run.startedAt)));
+      title.append(el("span", "history-workflow", workflowName(runWorkflow(run))));
       const mode = el("td"); mode.append(el("span", `status-chip ${run.dryRun ? "simulated" : "neutral"}`, run.dryRun ? "Dry run" : "API run")); row.append(mode, el("td", "", `${run.processed} / ${run.total}`));
       const [kind, label] = runStatus(run); const status = el("td"); status.append(el("span", `status-chip ${kind}`, label)); row.append(status);
       const action = el("td"); const button = el("button", "button secondary small", "View run"); button.type = "button"; button.addEventListener("click", async () => { try { showRun(await json(`/api/runs/${run.id}`)); setView("run"); $("results-panel").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (error) { notice("connection-error", error.message); } }); action.append(button); row.append(action);
@@ -475,8 +575,9 @@
     try {
       await json("/api/shutdown", {});
       state.stopped = true;
+      clearSessionCredentials();
       clearInterval(state.poll); state.poll = null;
-      for (const control of document.querySelectorAll("button,input,textarea")) control.disabled = true;
+      for (const control of document.querySelectorAll("button,input,textarea,select")) control.disabled = true;
       notice("connection-error", browserMode ? "Browser session ended. You can close this tab or reload the page to start a new session. Session history has been cleared." : "Auction Desk has stopped. You can close this tab. Open the launcher again to start a new session.", "info");
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (error) { notice("connection-error", error.message); }
@@ -502,6 +603,18 @@
     $("import-button").addEventListener("click", () => $("import-file").click());
     $("import-file").addEventListener("change", importFile);
     for (const id of ["car-ids", "delay", "timeout"]) $(id).addEventListener("input", () => { updateSummary(); notice("form-error", ""); });
+    $("workflow").addEventListener("change", () => { updateWorkflow(); notice("form-error", ""); });
+    $("step-delay").addEventListener("input", updateSummary);
+    $("bid-json").addEventListener("change", renderBidParameters);
+    $("bid-amount").addEventListener("input", () => {
+      try {
+        const payload = readObject($("bid-json").value, "Bid payload");
+        payload.bidAmount = $("bid-amount").value === "" ? null : Number($("bid-amount").value);
+        $("bid-json").value = JSON.stringify(payload, null, 2);
+        notice("form-error", "");
+      } catch (error) { notice("form-error", error.message); }
+    });
+    $("reset-bid").addEventListener("click", () => { $("bid-json").value = JSON.stringify(currentPreset().bidPayload || {}, null, 2); renderBidParameters(); });
     $("payload-json").addEventListener("change", renderParameters);
     $("reset-payload").addEventListener("click", () => { if (!currentPreset()) return; $("payload-json").value = JSON.stringify(currentPreset().payload, null, 2); $("headers-json").value = JSON.stringify(currentPreset().headers, null, 2); renderParameters(); notice("form-error", ""); toast("Auction parameters and headers reset to the supplied defaults."); });
     $("auction-form").addEventListener("submit", review);
@@ -537,8 +650,10 @@
       $("delay").value = bootstrap.defaults.delaySeconds; $("timeout").value = bootstrap.defaults.timeoutSeconds;
       for (const preset of state.presets) $(`${preset.id}-preset-count`).textContent = preset.carIds.length ? `${preset.carIds.length} cars in supplied list` : "Enter your car IDs";
       // Initialize the first draft directly so a blank editor does not replace its template.
-      state.drafts.live = { carIds: "", payload: JSON.stringify(currentPreset().payload, null, 2), headers: JSON.stringify(currentPreset().headers, null, 2) };
+      state.drafts.live = { carIds: "", payload: JSON.stringify(currentPreset().payload, null, 2), headers: JSON.stringify(currentPreset().headers, null, 2), workflow: "auction_only", stepDelaySeconds: bootstrap.defaults.stepDelaySeconds ?? 1, bidToken: "", deviceId: "", bidPayload: JSON.stringify(currentPreset().bidPayload || {}, null, 2) };
       $("payload-json").value = state.drafts.live.payload; $("headers-json").value = state.drafts.live.headers;
+      $("workflow").value = "auction_only"; $("step-delay").value = state.drafts.live.stepDelaySeconds;
+      $("bid-token").value = ""; $("bid-device-id").value = ""; $("bid-json").value = state.drafts.live.bidPayload;
       selectType("live"); fillSettings();
       $("review-button").disabled = false;
       await refreshHistory();
