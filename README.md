@@ -6,7 +6,7 @@ and Windows. This project is independent of the Auction-Service repository.
 
 | Edition | Open it with | Where requests run |
 | --- | --- | --- |
-| Browser | The public dashboard link after publication | The user's browser tab |
+| Browser | The public dashboard link | The user's browser tab |
 | Desktop | The extracted Mac app or Windows launcher | A bundled local runner on the user's device |
 
 The browser edition needs no installation or local server. Static hosting serves
@@ -17,9 +17,12 @@ auction API, including the company network or VPN where required.
 
 The public source repository is:
 [Tushar-cars24/auction-desk](https://github.com/Tushar-cars24/auction-desk).
-The GitHub Pages deployment target is
-`https://tushar-cars24.github.io/auction-desk/`.
-**Dashboard publication is pending a successful Pages deployment.**
+Open the live dashboard:
+[https://tushar-cars24.github.io/auction-desk/](https://tushar-cars24.github.io/auction-desk/).
+Deployment and public HTTPS access were verified on 29 December 2026. The page
+and all required static assets returned HTTP 200 and matched the tested
+build. The [successful deployment run](https://github.com/Tushar-cars24/auction-desk/actions/runs/52397659729)
+records the published release.
 
 The **Deploy Auction Desk to GitHub Pages** workflow runs offline checks, builds
 the static dashboard, and publishes it on pushes to `main`. It can also be run
@@ -28,8 +31,7 @@ manually from the repository's Actions tab. In **Settings > Pages**, select
 [publishing-source guide](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
 
 See [the GitHub Pages guide](docs/github-pages.md) for deployment, local preview,
-API requirements, and troubleshooting. Use the URL reported by a successful
-deployment before sharing the dashboard link.
+API requirements, and troubleshooting.
 
 Choose an auction type, enter car IDs and business values, then select **Review
 requests**. Use **Dry run** to simulate the queue or **Run auction** to send the

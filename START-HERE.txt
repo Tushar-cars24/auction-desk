@@ -3,9 +3,9 @@ AUCTION DESK - SHARE AND START
 VERSION 1.1.0
 
 PUBLIC BROWSER DASHBOARD
-Deployment target: https://tushar-cars24.github.io/auction-desk/
-Publication is pending a successful GitHub Pages deployment. Confirm the site
-opens before sharing the link. Recipients need only their existing web browser.
+Dashboard: https://tushar-cars24.github.io/auction-desk/
+Published and verified on 29 December 2026.
+Recipients need only their existing web browser.
 
 Choose Live, OCB, or Touch & Buy. Enter car IDs and review all business values.
 Car lists start empty. OCB and Touch & Buy operator identities also start blank;

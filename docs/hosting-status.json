@@ -2,8 +2,19 @@
   "updatedDate": "2026-12-29",
   "sourceRepository": "https://github.com/Tushar-cars24/auction-desk",
   "sourceVisibility": "public",
-  "publicationStatus": "prepared",
-  "publicUrl": null,
+  "publicationStatus": "published",
+  "publicUrl": "https://tushar-cars24.github.io/auction-desk/",
   "hostingProvider": "GitHub Pages",
-  "expectedUrl": "https://tushar-cars24.github.io/auction-desk/"
+  "githubPages": {
+    "buildType": "workflow",
+    "deploymentRunId": 52397659729,
+    "deploymentCommit": "3e5cd1a",
+    "publicAccessVerified": true
+  },
+  "verification": {
+    "httpStatus": 200,
+    "allRequiredAssetsMatchTestedBuild": true,
+    "automatedTestsPassed": 80,
+    "auctionRequestsSent": false
+  }
 }

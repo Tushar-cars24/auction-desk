@@ -7,9 +7,12 @@ installing Python, Node.js, or a desktop launcher.
 
 The public source repository is
 [Tushar-cars24/auction-desk](https://github.com/Tushar-cars24/auction-desk).
-The deployment target is `https://tushar-cars24.github.io/auction-desk/`.
-**Dashboard publication is pending a successful Pages deployment.** Open the URL
-reported by the successful deployment before sharing it.
+The live dashboard is
+[https://tushar-cars24.github.io/auction-desk/](https://tushar-cars24.github.io/auction-desk/).
+On 29 December 2026, the [Pages deployment run](https://github.com/Tushar-cars24/auction-desk/actions/runs/52397659729)
+succeeded. Public HTTPS checks returned HTTP 200 for the dashboard and all
+required static assets, which matched the tested build. This verifies the
+published interface; a successful auction POST remains unverified.
 
 ## Enable publishing
 
