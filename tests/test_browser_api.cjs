@@ -1,6 +1,7 @@
 "use strict";
 
 const { HostedAppointments } = require("../web/hosted-appointments.js");
+const { OneBridgeAppointments } = require("../web/onebridge-appointments.js");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -9,6 +10,55 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { webcrypto } = require("node:crypto");
 const { AuctionDeskBrowserAPI } = require("../web/browser-api.js");
+
+test("OneBridge signs in with PKCE and creates from a reviewed Stage Lab job", async () => {
+  const callback = "https://tushar-cars24.github.io/auction-desk/";
+  const stageAuth = "https://auth-service-stage.qac24svc.dev/oauth2/auth";
+  const stored = new Map();
+  let redirect;
+  const browser = {
+    crypto: webcrypto,
+    location: { href: callback, assign: (url) => { redirect = new URL(url); } },
+    history: { replaceState: () => { browser.location.href = callback; } },
+    sessionStorage: { setItem: (k, v) => stored.set(k, v), getItem: (k) => stored.get(k), removeItem: (k) => stored.delete(k) },
+  };
+  const writes = [];
+  const client = new OneBridgeAppointments({
+    browser, pause: () => Promise.resolve(), fetcher: async (address, options) => {
+      const url = new URL(address);
+      const payload = options.body && JSON.parse(options.body);
+      assert.equal(url.origin, "https://c2b-stage-lab-stage.qac24svc.dev");
+      assert.equal(options.credentials, "omit");
+      if (url.pathname.endsWith("/sign-in")) return Response.json({ authorizeUrl: stageAuth, clientId: "auction-desk-stage", redirectUri: callback });
+      if (url.pathname.endsWith("/session")) {
+        assert.equal(payload.code, "onebridge-code");
+        const digest = await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(payload.verifier));
+        assert.equal(Buffer.from(digest).toString("base64url"), redirect.searchParams.get("code_challenge"));
+        return Response.json({ session: "stage-lab-session" });
+      }
+      assert.equal(options.headers.Authorization, "Bearer stage-lab-session");
+      if (url.pathname.endsWith("/plan")) return Response.json({ id: "reviewed-job", busy: true });
+      if (url.pathname.endsWith("/reviewed-job")) return Response.json({ id: "reviewed-job", status: "PLANNED", busy: false });
+      writes.push(payload);
+      return Response.json({ id: "reviewed-job", status: "RUNNING", busy: true });
+    },
+  });
+  await client.signIn();
+  assert.equal(redirect.origin + redirect.pathname, stageAuth);
+  const state = redirect.searchParams.get("state");
+  browser.location.href = callback + "?code=onebridge-code&state=" + state;
+  assert.equal(client.returning(), true);
+  await client.completeSignIn();
+  assert.equal(browser.location.href, callback);
+  assert.equal(stored.size, 0);
+  const plan = await (await client.handle("/api/appointments/plan", { body: JSON.stringify({ count: 1 }) })).json();
+  await client.handle("/api/appointments", { body: JSON.stringify({ planId: plan.planId }) });
+  assert.deepEqual(writes, [{ planId: "reviewed-job" }]);
+  await client.signIn();
+  browser.location.href = callback + "?code=onebridge-code&state=wrong";
+  await assert.rejects(() => client.completeSignIn(), /sign-in expired/);
+  client.disconnect();
+});
 
 test("hosted appointments send the approved plan to the private runner and refresh Viz without rebooking", async () => {
   const calls = [], writes = [];

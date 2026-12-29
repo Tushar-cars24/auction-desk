@@ -37,6 +37,8 @@ jobs:
       - name: Check dashboard and browser runner
         run: node --test tests/test_ui_state.cjs tests/test_browser_api.cjs
       - name: Build static dashboard
+        env:
+          AUCTION_DESK_ONEBRIDGE: ${{ vars.AUCTION_DESK_ONEBRIDGE }}
         run: python build_pages.py
       - name: Upload generated site
         uses: actions/upload-pages-artifact@v4

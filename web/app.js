@@ -5,7 +5,8 @@
   const token = document.querySelector('meta[name="auction-token"]')?.content || "";
   const browserApi = typeof globalThis.auctionDeskBrowser?.handle === "function" ? globalThis.auctionDeskBrowser : null;
   const browserMode = Boolean(browserApi);
-  const hostedAppointments = browserMode ? globalThis.auctionDeskHostedAppointments : null;
+  const oneBridge = browserMode ? globalThis.auctionDeskOneBridgeAppointments : null;
+  const hostedAppointments = oneBridge || (browserMode ? globalThis.auctionDeskHostedAppointments : null);
   const connectionStorageKey = browserMode ? "auction-desk.connection.browser.v5" : "auction-desk.connection.v4";
   const copy = (value) => JSON.parse(JSON.stringify(value));
   const state = { presets: [], defaults: null, settings: null, type: "live", drafts: {}, runs: [], run: null, activeId: null, reviewed: null, poll: null, polling: false, stopped: false, cancelRequested: new Set(), renderedRun: null, renderedRows: 0, view: "run", overSource: "manual", manualOverIds: "", overSnapshot: null, overGeneration: 0, discovering: false };
@@ -71,7 +72,7 @@
     if (!response.ok) {
       let message = `Request failed (HTTP ${response.status}).`;
       try { message = (await response.json()).error || message; } catch (_) { /* Plain HTTP failure. */ }
-      throw new Error(message);
+      throw Object.assign(new Error(message), { status: response.status });
     }
     return response;
   }
@@ -338,7 +339,8 @@
       appointments.config = config;
       notice("appointment-availability", config.message, "info");
       $("appointment-form").hidden = !config.available;
-      $("appointment-connect").hidden = !hostedAppointments || config.available;
+      $("appointment-connect").hidden = !hostedAppointments || Boolean(oneBridge) || config.available;
+      $("appointment-onebridge").hidden = !oneBridge || config.available;
       if (config.available) {
         if (config.maxCount) $("appt-count").max = String(config.maxCount);
         if (config.prefill) {
@@ -370,12 +372,19 @@
       $("appointment-connect-button").disabled = false;
     }
   }
+  async function connectOneBridge() {
+    const button = $("appointment-onebridge-button");
+    button.disabled = true;
+    try { await oneBridge.signIn(); }
+    catch (error) { notice("appointment-error", error.message, "error"); button.disabled = false; }
+  }
   async function reviewAppointments(event) {
     event.preventDefault();
     const payload = appointmentPayload();
     clearAppointmentPlan();
     await appointmentRequest(async () => {
-      if (hostedAppointments) notice("appointment-availability", "Checking slot availability through GitHub Actions…", "info");
+      if (hostedAppointments) notice("appointment-availability", oneBridge ? "Checking slot availability with Stage Lab…" :
+        "Checking slot availability through GitHub Actions…", "info");
       let plan;
       try { plan = await json("/api/appointments/plan", payload); }
       finally { if (hostedAppointments) notice("appointment-availability", ""); }
@@ -408,7 +417,10 @@
     appointmentButtons();
     notice("appointment-error", "");
     try { await action(); }
-    catch (error) { notice("appointment-error", error.message, "error"); }
+    catch (error) {
+      notice("appointment-error", error.message, "error");
+      if (oneBridge && error.status === 401) await restoreAppointmentSignIn();
+    }
     finally { appointments.request = false; appointmentButtons(); }
   }
   async function launchAppointments() {
@@ -438,8 +450,20 @@
     try {
       const current = await json("/api/appointments");
       if (current.id) showAppointmentJob(current);
-    } catch (error) { notice("appointment-error", error.message, "error"); }
+    } catch (error) {
+      notice("appointment-error", error.message, "error");
+      if (oneBridge && error.status === 401) await restoreAppointmentSignIn();
+    }
     finally { appointments.polling = false; }
+  }
+  async function restoreAppointmentSignIn() {
+    appointments.config = null;
+    appointments.plan = null;
+    appointments.job = null;
+    clearInterval(appointments.timer);
+    appointments.timer = null;
+    $("appointment-results").hidden = true;
+    await loadAppointments();
   }
   function showAppointmentJob(job) {
     appointments.job = job;
@@ -955,6 +979,7 @@
     $("over-form").addEventListener("submit", (event) => review(event, true));
     $("appointment-form").addEventListener("input", clearAppointmentPlan);
     $("appointment-connect").addEventListener("submit", connectAppointments);
+    $("appointment-onebridge-button").addEventListener("click", connectOneBridge);
     $("appt-mode").addEventListener("change", changeAppointmentMode);
     $("appointment-form").addEventListener("submit", reviewAppointments);
     $("appointment-create").addEventListener("click", launchAppointments);
@@ -1010,6 +1035,11 @@
       await refreshHistory();
       if (state.runs.length) showRun(state.runs.find((run) => run.status === "running") || state.runs[0]);
       if (state.activeId) beginPolling();
+      if (oneBridge?.returning()) {
+        try { await oneBridge.completeSignIn(); }
+        catch (error) { notice("appointment-error", error.message, "error"); }
+        setView("appointments");
+      }
     } catch (error) { notice("connection-error", error.message); }
   }
   initialize();

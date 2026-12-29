@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
 
@@ -16,7 +17,8 @@ from backend import APP_VERSION, AuctionService
 
 
 ROOT = Path(__file__).resolve().parent
-PUBLIC_FILES = ("index.html", "app.js", "styles.css", "browser-api.js", "hosted-appointments.js", "bootstrap.json", ".nojekyll")
+PUBLIC_FILES = ("index.html", "app.js", "styles.css", "browser-api.js", "hosted-appointments.js",
+                "onebridge-appointments.js", "bootstrap.json", ".nojekyll")
 
 
 def build(output=None):
@@ -58,7 +60,10 @@ def build(output=None):
         'content="__AUCTION_TOKEN__"': 'content="browser-session"',
         '<title>Auction Desk · Local auction dashboard</title>': '<title>Auction Desk · Auction dashboard</title>',
         'href="/styles.css"': 'href="styles.css"',
-        '<script src="/app.js" defer></script>': '<script src="browser-api.js" defer></script>\n  <script src="hosted-appointments.js" defer></script>\n  <script src="app.js" defer></script>',
+        '<script src="/app.js" defer></script>': ('<script src="browser-api.js" defer></script>\n'
+                                                '  <script src="hosted-appointments.js" defer></script>\n'
+                                                '  <script src="onebridge-appointments.js" defer></script>\n'
+                                                '  <script src="app.js" defer></script>'),
         'On your device<small>No hosted dashboard needed</small>': 'In your browser<small>Nothing to install</small>',
         'Keep the launcher open while your auctions are running.': 'Keep this tab open while your auctions are running.',
         '>Local app</span>': '>Browser app</span>',
@@ -76,11 +81,14 @@ def build(output=None):
             raise ValueError(f"The dashboard template changed; review the Pages substitution: {previous[:70]}")
         html = html.replace(previous, following)
     html = html.replace('id="verify-tls" type="checkbox" checked', 'id="verify-tls" type="checkbox" checked disabled')
+    if os.environ.get("AUCTION_DESK_ONEBRIDGE") == "true":
+        html = html.replace('name="auction-desk-appointments" content="default"',
+                            'name="auction-desk-appointments" content="onebridge"')
     for count in (24, 40, 89):
         html = html.replace(f'{count} cars in supplied list', 'Enter your car IDs')
 
     destination.mkdir(parents=True, exist_ok=True)
-    for name in ("app.js", "styles.css", "browser-api.js", "hosted-appointments.js"):
+    for name in ("app.js", "styles.css", "browser-api.js", "hosted-appointments.js", "onebridge-appointments.js"):
         shutil.copy2(ROOT / "web" / name, destination / name)
     (destination / "index.html").write_text(html, encoding="utf-8")
     (destination / "bootstrap.json").write_text(json.dumps(bootstrap, indent=2) + "\n", encoding="utf-8")

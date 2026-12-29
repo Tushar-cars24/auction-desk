@@ -144,6 +144,12 @@ execution on a Windows device remains unverified.
 
 ## Create stage appointments
 
+When the stage OneBridge deployment is enabled, choose **Sign in with OneBridge**
+in **Create new appointment**. The returned OneBridge session runs the same
+prefilled or manual appointment workflow through Stage Lab. The Pages build uses
+this mode when the `AUCTION_DESK_ONEBRIDGE` repository variable is set to `true`
+and the backend and callback are registered.
+
 On GitHub Pages, open **Create new appointment** and connect with your CARS24
 email and a fine-grained GitHub token restricted to the private
 `CSPL-CARS24/c2b-inspection-service` repository. Grant **Contents: Read and
