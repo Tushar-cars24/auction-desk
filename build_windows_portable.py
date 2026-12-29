@@ -109,7 +109,7 @@ def build(runtime_zip: Path | None, output: Path) -> dict:
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
     extract_runtime(runtime_zip, stage / "runtime")
-    for filename in ("app.py", "backend.py", "catalog.py", "presets.json"):
+    for filename in ("app.py", "backend.py", "catalog.py", "stage_appointments.py", "presets.json"):
         shutil.copy2(ROOT / filename, stage / filename)
     shutil.copy2(certifi.where(), stage / "cacert.pem")
     # Certifi wheels retain their license in the dist-info directory. Preserve

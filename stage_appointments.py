@@ -1,0 +1,272 @@
+"""Run the separate C2B stage harness from the private desktop launcher."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from tempfile import NamedTemporaryFile
+import threading
+import time
+from uuid import uuid4
+
+
+VEHICLE_FIELDS = ("make", "makeId", "model", "modelId", "variant", "variantId", "year")
+REPORT_FIELDS = ("registrationStateId", "insuranceType", "carRegion")
+MANUAL_FIELDS = set(VEHICLE_FIELDS + REPORT_FIELDS)
+ID_ALIASES = {"makeid": "makeId", "modelid": "modelId", "variantid": "variantId"}
+FORM_FIELDS = MANUAL_FIELDS | {"count", "workers", "location", "slotTime"}
+PREFILL_ID = "lajpat-nagar-swift-qc"
+PREFILL_FIELDS = {"preset", "count", "workers"}
+JOB_ID = re.compile(r"[0-9a-f]{32}")
+OPERATOR_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@cars24\.com")
+
+
+def read_json(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_json(path, result):
+    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as out:
+        json.dump(result, out)
+    os.replace(out.name, path)
+
+
+class AppointmentJobs:
+    def __init__(self, harness=None, state_dir=None, python=None):
+        default_harness = Path.home() / "Desktop" / "c2b-stage-harness"
+        self.harness = Path(harness or os.environ.get("C2B_STAGE_HARNESS_DIR") or default_harness).expanduser().resolve()
+        default_state = Path.home() / ".local" / "state" / "c2b-stage-harness"
+        self.state = Path(state_dir or os.environ.get("C2B_STAGE_STATE") or default_state).expanduser().resolve()
+        self.jobs = self.state / "auction-desk"
+        self.python = shutil.which(python or os.environ.get("C2B_STAGE_PYTHON") or "python3")
+        self.script = self.harness / "tools" / "dashboard_appointments.py"
+        self.plan_lock = threading.Lock()
+        self.reviewed = None
+        self.operator = self._operator() if self.script.is_file() else ""
+
+    def _operator(self):
+        email = os.environ.get("C2B_STAGE_EMAIL", "")
+        if not email and shutil.which("git"):
+            try:
+                process = subprocess.run(["git", "config", "user.email"], cwd=self.harness, text=True,
+                                         capture_output=True, check=False, timeout=5)
+                email = process.stdout.strip()
+            except (OSError, subprocess.TimeoutExpired):
+                return ""
+        return email if OPERATOR_EMAIL.fullmatch(email) else ""
+
+    def _setup_error(self):
+        if os.name != "posix":
+            return "Open Auction Desk on macOS or Linux to use the stage appointment harness."
+        if not self.python or not self.script.is_file() or not (self.harness / "c2b-stage").is_file():
+            return "Set C2B_STAGE_HARNESS_DIR to the updated C2B stage harness checkout and run the launcher with Python 3.11 or later."
+        return None
+
+    def _prefill(self):
+        fixtures = self.harness / "fixtures" / "stage"
+        presets = read_json(fixtures / "dashboard-presets.json") or {}
+        preset = presets.get(PREFILL_ID, {})
+        profiles = read_json(fixtures / "cars.json") or {}
+        vehicle = profiles.get("cars", {}).get(preset.get("car"), {})
+        report = preset.get("expect", {})
+        if (preset.get("until") != "qc-done" or preset.get("verifyViz") is not True
+                or "location" not in preset or not set(VEHICLE_FIELDS) <= vehicle.keys()
+                or not set(REPORT_FIELDS) <= report.keys()):
+            return None
+        fields = {key: vehicle[key] for key in VEHICLE_FIELDS}
+        fields.update({key: report[key] for key in REPORT_FIELDS},
+                      location=preset["location"], slotTime=preset.get("slotTime", ""))
+        return {"id": PREFILL_ID, "fields": fields}
+
+    def config(self):
+        unavailable = self._setup_error()
+        if unavailable:
+            return {"available": False, "message": unavailable}
+        return {
+            "available": True, "canCreate": bool(self.operator),
+            "message": "" if self.operator else "Set C2B_STAGE_EMAIL to your CARS24 email and restart the launcher to create appointments.",
+            "prefill": self._prefill(),
+        }
+
+    def _run(self, payload, *args, timeout=None, lease=None):
+        interpreter_path = str(Path(self.python).parent)
+        env = {**os.environ, "C2B_STAGE_STATE": str(self.state), "C2B_STAGE_EMAIL": self.operator,
+               "PATH": interpreter_path + os.pathsep + os.environ.get("PATH", os.defpath)}
+        command = [self.python, "-I", str(self.script), *map(str, args)]
+        try:
+            process = subprocess.run(command, input=json.dumps(payload), text=True, encoding="utf-8",
+                                     errors="replace", capture_output=True, cwd=self.harness, env=env,
+                                     timeout=timeout, pass_fds=(lease.fileno(),) if lease else ())
+            result = json.loads(process.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+        return result if isinstance(result, dict) and "status" in result else None
+
+    def plan(self, data):
+        if error := self._setup_error():
+            raise RuntimeError(error)
+        if "preset" in data:
+            if data["preset"] != PREFILL_ID or data.keys() - PREFILL_FIELDS or not self._prefill():
+                raise ValueError("Choose the available prefilled appointment or use manual entry to change its fields.")
+            payload = {**data, "action": "create"}
+        else:
+            manual = {}
+            for name, value in data.items():
+                key = ID_ALIASES.get(name, name)
+                if key in manual:
+                    raise ValueError(f"Duplicate manual field {key}.")
+                manual[key] = value
+            if not (MANUAL_FIELDS | {"location"}) <= manual.keys() or manual.keys() - FORM_FIELDS:
+                raise ValueError("Supply all manual vehicle, registration, insurance, region, and booking location fields.")
+            payload = {**manual, "action": "create", "until": "qc-done", "verifyViz": True}
+        result = self._run(payload, "--plan", timeout=90)
+        if not result or result["status"] != "PLANNED":
+            raise ValueError((result or {}).get("error") or "The stage harness could not complete the plan.")
+        result["planId"] = uuid4().hex
+        with self.plan_lock:
+            self.reviewed = (result["planId"], time.monotonic() + 600, payload, result)
+        return result
+
+    def _lease(self):
+        import fcntl
+
+        self.jobs.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lease = (self.jobs / "worker.lock").open("a")
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lease.close()
+            raise
+        return lease
+
+    def busy(self):
+        if os.name != "posix" or not self.jobs.is_dir():
+            return False
+        try:
+            with self._lease():
+                return False
+        except BlockingIOError:
+            return True
+
+    def _claim(self):
+        try:
+            return self._lease()
+        except BlockingIOError as exc:
+            raise RuntimeError("An appointment job is already running. Wait for its results.") from exc
+
+    def _start(self, lease, target, *args):
+        try:
+            threading.Thread(target=target, args=(lease, *args), daemon=True).start()
+        except BaseException:
+            lease.close()
+            raise
+
+    def start(self, data):
+        plan_id = data.get("planId")
+        if set(data) != {"planId"} or not isinstance(plan_id, str) or not JOB_ID.fullmatch(plan_id):
+            raise ValueError("Check availability before creating appointments.")
+        if error := self._setup_error():
+            raise RuntimeError(error)
+        if not self.operator:
+            raise ValueError("Set C2B_STAGE_EMAIL to your CARS24 email on the launcher.")
+        directory = self.jobs / plan_id
+        with self.plan_lock:
+            if directory.is_dir():
+                return self.get(plan_id)
+            if not self.reviewed or self.reviewed[0] != plan_id or self.reviewed[1] <= time.monotonic():
+                raise ValueError("The plan has expired. Check availability again.")
+            _, _, payload, plan = self.reviewed
+            if plan["planned"] != plan["requested"]:
+                raise ValueError("There are too few available slots for this batch. Adjust the count or booking location.")
+            lease = self._claim()
+            try:
+                directory.mkdir(mode=0o700)
+                write_json(directory / "job.json", {"status": "RUNNING", "rows": [], "requested": plan["requested"]})
+            except OSError:
+                lease.close()
+                raise
+            self._start(lease, self._create, directory, payload, plan)
+        return self.get(plan_id)
+
+    def _create(self, lease, directory, payload, plan):
+        with lease:
+            checkpoint = directory / "checkpoint.json"
+            result = self._run(payload, "--output", checkpoint, lease=lease)
+            if not result:
+                result = read_json(checkpoint) or {"rows": []}
+                result.update(status="INTERRUPTED", error="The harness stopped before returning a result. Check any in-flight bookings before retrying.")
+            result.setdefault("requested", plan["requested"])
+            write_json(directory / "job.json", result)
+
+    def get(self, job_id=None):
+        if job_id is None:
+            directories = [item for item in self.jobs.iterdir() if JOB_ID.fullmatch(item.name) and item.is_dir()] if self.jobs.is_dir() else []
+            if not directories:
+                return {"job": None}
+            job_id = max(directories, key=lambda item: (item.stat().st_mtime_ns, item.name)).name
+        if not JOB_ID.fullmatch(job_id):
+            raise KeyError(job_id)
+        directory = self.jobs / job_id
+        if not directory.is_dir():
+            raise KeyError(job_id)
+        busy = self.busy()
+        job = read_json(directory / "job.json") or {"status": "RUNNING", "rows": []}
+        if job["status"] == "RUNNING":
+            checkpoint = read_json(directory / "checkpoint.json")
+            if checkpoint:
+                job.update(checkpoint)
+            if not busy and job["status"] == "RUNNING":
+                job.update(status="INTERRUPTED", error="The job stopped before completion. Check any in-flight bookings before retrying.")
+        rows = []
+        for row in job.get("rows", []):
+            viz = row.get("viz", {})
+            rows.append({**{key: row.get(key) for key in ("index", "appointmentId", "carId", "status", "reached", "error")},
+                         "viz": {"status": viz.get("status", "NOT_CHECKED"), "fields": viz.get("fields", [])}})
+        return {**{key: job[key] for key in ("status", "requested", "planned", "unallocated", "unstarted", "inFlight", "error", "vizError") if key in job},
+                "id": job_id, "busy": busy, "rows": rows}
+
+    def refresh_viz(self, job_id):
+        if error := self._setup_error():
+            raise RuntimeError(error)
+        job = self.get(job_id)
+        if job["busy"]:
+            raise RuntimeError("Wait for the current appointment job to finish.")
+        directory = self.jobs / job_id
+        saved = read_json(directory / "job.json")
+        if not saved or saved["status"] == "RUNNING":
+            saved = read_json(directory / "checkpoint.json")
+        if not saved or "expectedViz" not in saved:
+            raise ValueError("There are no QC reports to verify for this job.")
+        appointments = {row["appointmentId"]: {"appointmentId": row["appointmentId"], "carId": row.get("carId")}
+                        for row in job["rows"] if row["appointmentId"] and row["reached"] == "qc-done"
+                        and row["viz"]["status"] != "VERIFIED"}
+        if not appointments:
+            return job
+        saved["status"] = job["status"]
+        payload = {"action": "verify", "appointments": list(appointments.values()), "expect": saved["expectedViz"]}
+        self._start(self._claim(), self._refresh, directory, saved, payload)
+        return self.get(job_id)
+
+    def _refresh(self, lease, directory, job, payload):
+        with lease:
+            result = self._run(payload, lease=lease)
+            if not result or result["status"] not in {"PASS", "PARTIAL"}:
+                job["vizError"] = (result or {}).get("error") or "Viz verification could not finish. Refresh Viz to try again."
+            else:
+                job.pop("vizError", None)
+                verified = {row["appointmentId"]: row for row in result["rows"]}
+                for row in job["rows"]:
+                    if updated := verified.get(row.get("appointmentId")):
+                        row.update(viz=updated["viz"], carId=updated.get("carId") or row.get("carId"))
+                if (job["status"] == "PARTIAL" and len(job["rows"]) == job["requested"]
+                        and all(row["status"] == "PASS" and row["viz"]["status"] == "VERIFIED" for row in job["rows"])):
+                    job["status"] = "PASS"
+            write_json(directory / "job.json", job)

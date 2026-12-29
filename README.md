@@ -142,6 +142,40 @@ signed and, on macOS, notarized through the organization's distribution process.
 The Windows portable package has been assembled and checked on a Mac; native
 execution on a Windows device remains unverified.
 
+## Create stage appointments
+
+Open **Create new appointment** in the desktop edition on a stage-connected Mac or
+Linux machine. The launcher uses the separate C2B stage harness checkout. It
+looks for it at `~/Desktop/c2b-stage-harness` by default. Set
+`C2B_STAGE_HARNESS_DIR` before launching Auction Desk if the checkout is elsewhere.
+The harness needs Python 3.11 or later with access to the stage TLS trust store.
+The launcher uses `python3` from its PATH. Set `C2B_STAGE_PYTHON` to the full
+path of the `python3` that works with the harness if you have multiple installations.
+
+Set `C2B_STAGE_EMAIL` to your CARS24 email in the launcher environment or use
+the CARS24 email in the harness checkout's Git configuration. Exact-slot
+bookings and QC use the harness's configured stage lead-service and PHP
+credentials. Vehicles outside its saved catalogue profiles also need the stage
+vehicle catalogue credential. Configure those through the harness's existing
+credential setup or in the launcher environment. The form never receives them.
+
+Choose **Prefilled** to use the verified Lajpat Nagar Swift VXI preset. It
+preserves the preset's full inspection report settings, including blank
+insurance, Karnataka registration state `19`, and car region `5`.
+Choose **Manual entry** to edit the make, model, variant, their IDs, year,
+registration state ID, insurance type, car region, and booking location.
+Manual entry starts with the preset's displayed values when it is available.
+Choose **Check availability** to validate the data and review slots, then
+**Create appointments** to book the batch and take it through QC.
+The results show appointment ID, car ID, QC status, and Viz event status.
+Use **Refresh Viz status** to recheck any pending or mismatched reports.
+
+The latest job and its partial results survive browser reloads and launcher
+restarts on the same device. They are kept under the harness state directory
+(`C2B_STAGE_STATE`). If an interrupted job reports in-flight bookings, check
+their stage state before submitting a replacement batch. The public GitHub
+Pages edition shows the desktop setup notice because it serves static assets.
+
 ## Request behavior
 
 | Type | Default API origin | Endpoint |

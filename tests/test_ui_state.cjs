@@ -15,7 +15,7 @@ function dashboardHarness(initialRuns = [], options = {}) {
   const replacements = [
     ...(!options.renderRuns ? [["  function showRun(run) {", "  function showRun(run) { state.run = run; globalThis.renderedRuns.push(run); return;"]] : []),
     ...(!options.renderHistory ? [["  function renderHistory() {", "  function renderHistory() { globalThis.historyRenderCount++; return;"]] : []),
-    ["  initialize();", "  globalThis.dashboard = { state, refreshHistory, currentBaseUrl, configInput, updateSummary, restoreConnectionSettings, fillSettings, renderParameters, bindEvents, api, json, quitApp, initialize, selectType, hasRunningBrowserBatch, updateWorkflow, renderBidParameters, workflowName, clearSessionCredentials, review, showDetail, appendResult, launch, saveDraft, showRun, renderHistory, setView, sessionInput, sessionChanged, overConfigInput, changeOverSource, updateOver, invalidateOver, discoverOver };"],
+    ["  initialize();", "  globalThis.dashboard = { state, refreshHistory, currentBaseUrl, configInput, updateSummary, restoreConnectionSettings, fillSettings, renderParameters, bindEvents, api, json, quitApp, initialize, selectType, hasRunningBrowserBatch, updateWorkflow, renderBidParameters, workflowName, clearSessionCredentials, review, showDetail, appendResult, launch, saveDraft, showRun, renderHistory, setView, sessionInput, sessionChanged, overConfigInput, changeOverSource, updateOver, invalidateOver, discoverOver, loadAppointments, reviewAppointments, launchAppointments, refreshAppointmentViz };"],
   ];
   for (const [original, replacement] of replacements) {
     assert.equal(source.split(original).length, 2, `Expected one test boundary: ${original}`);
@@ -123,6 +123,54 @@ function dashboardHarness(initialRuns = [], options = {}) {
   vm.runInContext(source, context, { filename: sourcePath });
   return context;
 }
+
+test("stage form preserves blank insurance and renders appointment, car and Viz results", async () => {
+  const location = { storeId: 16, storeName: "Lajpat Nagar", storeCityId: 2, stateId: 1, zoneId: 74, lat: 7.63, lng: 80.81 };
+  const vehicle = { make: "Maruti Suzuki", makeId: 21, model: "Swift", modelId: 146, variant: "VXI", variantId: 7406, year: 2022 };
+  const report = { registrationStateId: 19, insuranceType: "", carRegion: 5 };
+  const prefill = { id: "lajpat-nagar-swift-qc", fields: { ...vehicle, ...report, location, slotTime: "18:00" } };
+  const row = { appointmentId: "10011112223", carId: 455364, status: "PASS", reached: "qc-done", viz: { status: "PENDING", fields: [] } };
+  const calls = [];
+  const harness = dashboardHarness([], { fetch: async (url, options) => {
+    let result;
+    calls.push({ url, body: options.body ? JSON.parse(options.body) : null });
+    if (url.endsWith("/config")) result = { available: true, canCreate: true, prefill };
+    else if (url.endsWith("/plan")) result = { planId: "sample-job", requested: 1, planned: 1, vehicle: calls.at(-1).body.preset ? undefined : vehicle, expectedViz: report, bookingLocation: location, slots: [{ date: "2026-12-30", time: "18:00:00" }] };
+    else if (url.endsWith("/viz")) result = { id: "sample-job", status: "PASS", requested: 1, busy: false, rows: [{ ...row, viz: { status: "VERIFIED", fields: [] } }] };
+    else result = options.body ? { id: "sample-job", status: "PARTIAL", requested: 1, busy: false, rows: [row] } : { job: null };
+    return { ok: true, json: async () => result };
+  } });
+  harness.dashboard.bindEvents();
+  await harness.dashboard.loadAppointments();
+  const input = (name) => harness.document.getElementById("appt-" + name);
+  const setMode = async (mode) => { input("mode").value = mode; await input("mode").trigger("change"); };
+  input("count").value = 1;
+  input("workers").value = 1;
+  assert.equal(input("make").value, "Maruti Suzuki");
+  assert.equal(input("fields").disabled, true);
+  await harness.dashboard.reviewAppointments({ preventDefault() {} });
+  assert.deepEqual(calls.at(-1).body, { preset: prefill.id, count: 1, workers: 1 });
+  assert.match(harness.elements.get("appointment-plan-summary").textContent, /blank insurance/);
+  await setMode("manual");
+  assert.equal(input("fields").disabled, false);
+  input("registrationStateId").value = 14;
+  await setMode("prefilled");
+  assert.equal(input("registrationStateId").value, "19");
+  await setMode("manual");
+  assert.equal(input("registrationStateId").value, "14");
+  input("registrationStateId").value = 19;
+  await harness.dashboard.reviewAppointments({ preventDefault() {} });
+  assert.equal(calls.at(-1).body.insuranceType, "");
+  assert.equal(calls.at(-1).body.registrationStateId, 19);
+  assert.equal(calls.at(-1).body.carRegion, 5);
+  await harness.dashboard.launchAppointments();
+  assert.deepEqual(calls.at(-1).body, { planId: "sample-job" });
+  const rows = harness.elements.get("appointment-rows");
+  assert.match(rows.textContent, /10011112223.*455364.*QC done.*Pending/);
+  await harness.dashboard.refreshAppointmentViz();
+  assert.match(rows.textContent, /Published · verified/);
+  assert.equal(calls.at(-1).url, "/api/appointments/sample-job/viz");
+});
 
 test("history refresh reconciles a short run completed before its first poll", async () => {
   const completed = { id: "short-run", status: "completed", processed: 1, total: 1 };

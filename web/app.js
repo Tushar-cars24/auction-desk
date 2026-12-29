@@ -34,6 +34,10 @@
     c2d: bidParameterSpecs,
   };
   let toastTimer;
+  const appointments = { config: null, plan: null, job: null, mode: null, manualDraft: null, request: false, polling: false, timer: null };
+  const appointmentFieldNames = ["make", "makeId", "model", "modelId", "variant", "variantId", "year",
+    "registrationStateId", "insuranceType", "carRegion", "storeName", "storeId", "storeCityId", "stateId",
+    "zoneId", "slotTime", "lat", "lng"];
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -262,20 +266,191 @@
     notice("form-error", "");
   }
   function setView(view, focus = true) {
-    if (!["run", "over", "history", "settings"].includes(view)) view = "run";
+    const views = { run: "Run auction", over: "Auction over", appointments: "Create new appointment", history: "Run history", settings: "Connection settings" };
+    if (!Object.hasOwn(views, view)) view = "run";
     state.view = view;
     $("results-panel").hidden = !["run", "over"].includes(view);
-    for (const name of ["run", "over", "history", "settings"]) $("view-" + name).hidden = name !== view;
+    for (const name of Object.keys(views)) $("view-" + name).hidden = name !== view;
     for (const nav of document.querySelectorAll("[data-view]")) {
       const selected = nav.dataset.view === view;
       nav.classList.toggle("active", selected);
       if (selected) nav.setAttribute("aria-current", "page"); else nav.removeAttribute("aria-current");
     }
-    $("breadcrumb-current").textContent = { run: "Run auction", over: "Auction over", history: "Run history", settings: "Connection settings" }[view];
+    $("breadcrumb-current").textContent = views[view];
     if (view === "history") refreshHistory().catch((error) => notice("connection-error", error.message));
     if (view === "settings") fillSettings();
     if (view === "over") updateOver();
+    if (view === "appointments" && !browserMode) loadAppointments().catch((error) => notice("appointment-error", error.message, "error"));
     if (focus) { $("main-content").focus({ preventScroll: true }); window.scrollTo({ top: 0, behavior: "instant" }); }
+  }
+  function appointmentPayload() {
+    const formValue = (key) => $("appt-" + key).value.trim();
+    const numbers = (keys) => Object.fromEntries(keys.map((key) => [key, Number(formValue(key))]));
+    const batch = numbers(["count", "workers"]);
+    if (appointments.mode === "prefilled") return { preset: appointments.config.prefill.id, ...batch };
+    const location = {
+      ...numbers(["storeId", "storeCityId", "stateId", "zoneId", "lat", "lng"]),
+      storeName: formValue("storeName"),
+    };
+    const slotTime = formValue("slotTime");
+    return {
+      make: formValue("make"), model: formValue("model"), variant: formValue("variant"),
+      ...numbers(["makeId", "modelId", "variantId", "year", "registrationStateId", "carRegion"]),
+      ...batch, insuranceType: formValue("insuranceType"), location, ...(slotTime ? { slotTime } : {}),
+    };
+  }
+  function appointmentButtons() {
+    const { config, plan, job, request } = appointments;
+    const wait = request || job?.busy;
+    $("appointment-plan").disabled = !config?.available || Boolean(wait);
+    $("appointment-create").disabled = !config?.canCreate || Boolean(wait) || !plan || plan.planned !== plan.requested;
+    $("appointment-viz").disabled = Boolean(wait) || !job?.rows.some((row) =>
+      row.appointmentId && row.reached === "qc-done" && row.viz.status !== "VERIFIED");
+  }
+  function clearAppointmentPlan() {
+    appointments.plan = null;
+    $("appointment-review").hidden = true;
+    appointmentButtons();
+  }
+  function changeAppointmentMode() {
+    if (appointments.mode === "manual") {
+      appointments.manualDraft = Object.fromEntries(appointmentFieldNames.map((key) => [key, $("appt-" + key).value]));
+    }
+    const prefill = appointments.config?.prefill?.fields;
+    const prefilled = Boolean(prefill) && $("appt-mode").value === "prefilled";
+    appointments.mode = prefilled ? "prefilled" : "manual";
+    const defaults = { ...prefill, ...prefill?.location };
+    const fields = prefilled ? defaults : (appointments.manualDraft || defaults);
+    for (const key of appointmentFieldNames) $("appt-" + key).value = fields[key] ?? "";
+    $("appt-fields").disabled = prefilled;
+    $("appt-mode-hint").hidden = !prefilled;
+    clearAppointmentPlan();
+  }
+  async function loadAppointments() {
+    if (!appointments.config) {
+      const config = await json("/api/appointments/config");
+      appointments.config = config;
+      notice("appointment-availability", config.message, "info");
+      $("appointment-form").hidden = !config.available;
+      if (config.available) {
+        if (config.prefill) {
+          const fields = config.prefill.fields;
+          const option = $("appt-prefill-option");
+          option.hidden = false;
+          option.disabled = false;
+          option.textContent = "Prefilled · " + [fields.location.storeName, fields.model, fields.variant].join(" ");
+        }
+        $("appt-mode").value = config.prefill ? "prefilled" : "manual";
+        changeAppointmentMode();
+      }
+      appointmentButtons();
+    }
+    if (appointments.config.available) await pollAppointments();
+  }
+  async function reviewAppointments(event) {
+    event.preventDefault();
+    const payload = appointmentPayload();
+    clearAppointmentPlan();
+    await appointmentRequest(async () => {
+      const plan = await json("/api/appointments/plan", payload);
+      // A plan applies only to the fields submitted with it.
+      if (JSON.stringify(payload) !== JSON.stringify(appointmentPayload())) return;
+      appointments.plan = plan;
+      const car = plan.vehicle || appointments.config.prefill.fields;
+      const location = plan.bookingLocation;
+      const report = plan.expectedViz;
+      const details = [
+        plan.planned + " of " + plan.requested + " appointments fit in the current slots.",
+        [car.year, car.make, car.model, car.variant].join(" ") + " at " + location.storeName + ".",
+        "Registration state " + report.registrationStateId + ", " + (report.insuranceType || "blank insurance") +
+          ", car region " + report.carRegion + ".",
+        plan.planned < plan.requested ? "Adjust the count or booking location and check again." : "",
+      ];
+      $("appointment-plan-summary").textContent = details.filter(Boolean).join(" ");
+      const slots = new Map();
+      for (const slot of plan.slots) {
+        const label = slot.date + " · " + slot.time.slice(0, 5) + " IST";
+        slots.set(label, (slots.get(label) || 0) + 1);
+      }
+      $("appointment-slots").replaceChildren(...Array.from(slots, ([slot, count]) => el("li", "", slot + " · " + count + " available for this batch")));
+      $("appointment-review").hidden = false;
+    });
+  }
+  async function appointmentRequest(action) {
+    if (appointments.request || appointments.job?.busy) return;
+    appointments.request = true;
+    appointmentButtons();
+    notice("appointment-error", "");
+    try { await action(); }
+    catch (error) { notice("appointment-error", error.message, "error"); }
+    finally { appointments.request = false; appointmentButtons(); }
+  }
+  async function launchAppointments() {
+    const plan = appointments.plan;
+    if (!plan || $("appointment-create").disabled) return;
+    await appointmentRequest(async () => {
+      try { showAppointmentJob(await json("/api/appointments", { planId: plan.planId })); }
+      catch (error) {
+        // A lost response does not mean the job failed to start.
+        await pollAppointments();
+        if (appointments.job?.id !== plan.planId) throw error;
+      } finally {
+        if (appointments.job?.id === plan.planId) clearAppointmentPlan();
+      }
+    });
+  }
+  async function refreshAppointmentViz() {
+    if ($("appointment-viz").disabled) return;
+    await appointmentRequest(async () => {
+      try { showAppointmentJob(await json("/api/appointments/" + appointments.job.id + "/viz", {})); }
+      catch (error) { await pollAppointments(); throw error; }
+    });
+  }
+  async function pollAppointments() {
+    if (appointments.polling || state.stopped) return;
+    appointments.polling = true;
+    try {
+      const current = await json("/api/appointments");
+      if (current.id) showAppointmentJob(current);
+    } catch (error) { notice("appointment-error", error.message, "error"); }
+    finally { appointments.polling = false; }
+  }
+  function showAppointmentJob(job) {
+    appointments.job = job;
+    const states = { PASS: "Complete", PARTIAL: "Partial", RUNNING: "Creating appointments", BLOCKED: "Blocked",
+      FAIL: "Failed", INTERRUPTED: "Interrupted" };
+    const vizLabels = { VERIFIED: "Published · verified", PENDING: "Pending", MISMATCH: "Published · report mismatch",
+      UNAVAILABLE: "Viz unavailable", NOT_CHECKED: "Not checked" };
+    const qc = job.rows.filter((row) => row.reached === "qc-done").length;
+    const verified = job.rows.filter((row) => row.viz.status === "VERIFIED").length;
+    const progress = [
+      job.status !== "RUNNING" && job.busy ? "Checking Viz" : (states[job.status] || job.status),
+      job.rows.filter((row) => row.appointmentId).length + " of " + job.requested + " booked",
+      qc + " QC done", verified + " Viz verified",
+      job.inFlight?.length ? job.inFlight.length + " in flight" : "",
+      job.unallocated ? job.unallocated + " without a slot" : "", job.unstarted ? job.unstarted + " unstarted" : "",
+    ];
+    $("appointment-progress").textContent = progress.filter(Boolean).join(" · ");
+    notice("appointment-job-error", job.error || job.vizError, "error");
+    $("appointment-rows").replaceChildren(...job.rows.map((row) => {
+      const status = row.viz.status;
+      const qcCell = el("td", "", row.reached === "qc-done" ? "QC done" : (row.reached || states[row.status] || row.status || "—"));
+      if (row.error) qcCell.append(el("small", "field-hint", row.error));
+      const vizCell = el("td");
+      const tone = status === "VERIFIED" ? "success" : status === "MISMATCH" ? "error" : "neutral";
+      vizCell.append(el("span", "status-chip " + tone, vizLabels[status] || status));
+      if (row.viz.fields.length) vizCell.append(el("small", "field-hint", row.viz.fields.join(", ")));
+      const tr = el("tr");
+      tr.append(el("td", "code-text", row.appointmentId ?? "—"), el("td", "code-text", row.carId ?? "—"), qcCell, vizCell);
+      return tr;
+    }));
+    $("appointment-results").hidden = false;
+    if (job.busy && !appointments.timer) appointments.timer = setInterval(pollAppointments, 1800);
+    if (!job.busy && appointments.timer) {
+      clearInterval(appointments.timer);
+      appointments.timer = null;
+    }
+    appointmentButtons();
   }
   function fillSettings() {
     if (!state.settings) return;
@@ -704,6 +879,7 @@
       state.stopped = true;
       clearSessionCredentials();
       clearInterval(state.poll); state.poll = null;
+      clearInterval(appointments.timer); appointments.timer = null;
       for (const control of document.querySelectorAll("button,input,textarea,select")) control.disabled = true;
       notice("connection-error", browserMode ? "Browser session ended. You can close this tab or reload the page to start a new session. Session history has been cleared." : "Auction Desk has stopped. You can close this tab. Open the launcher again to start a new session.", "info");
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -747,6 +923,11 @@
     $("reset-payload").addEventListener("click", () => { if (!currentPreset()) return; $("payload-json").value = JSON.stringify(currentPreset().payload, null, 2); $("headers-json").value = JSON.stringify(currentPreset().headers, null, 2); renderParameters(); notice("form-error", ""); toast("Auction parameters and headers reset to the supplied defaults."); });
     $("auction-form").addEventListener("submit", review);
     $("over-form").addEventListener("submit", (event) => review(event, true));
+    $("appointment-form").addEventListener("input", clearAppointmentPlan);
+    $("appt-mode").addEventListener("change", changeAppointmentMode);
+    $("appointment-form").addEventListener("submit", reviewAppointments);
+    $("appointment-create").addEventListener("click", launchAppointments);
+    $("appointment-viz").addEventListener("click", refreshAppointmentViz);
     $("over-source").addEventListener("change", changeOverSource);
     $("over-fetch").addEventListener("click", discoverOver);
     $("over-stop-fetch").addEventListener("click", () => invalidateOver("Listing stopped. No auctions were marked over."));

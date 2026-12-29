@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from backend import AuctionService
+from stage_appointments import AppointmentJobs
 
 ROOT = Path(__file__).resolve().parent
 MAX_BODY = 1024 * 1024
@@ -58,8 +59,9 @@ class DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, port=0, service=None):
+    def __init__(self, port=0, service=None, appointment_jobs=None):
         self.service = service or AuctionService()
+        self.appointments = appointment_jobs or AppointmentJobs()
         self.token = secrets.token_urlsafe(32)
         super().__init__(("127.0.0.1", port), DashboardHandler)
         self.origin = f"http://127.0.0.1:{self.server_port}"
@@ -153,6 +155,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send(200, self.server.service.bootstrap())
             elif path == "/api/runs":
                 self._send(200, {"runs": self.server.service.list_runs()})
+            elif path == "/api/appointments/config":
+                self._send(200, self.server.appointments.config())
+            elif path == "/api/appointments":
+                self._send(200, self.server.appointments.get())
+            elif path.startswith("/api/appointments/") and path.count("/") == 3:
+                self._send(200, self.server.appointments.get(path.rsplit("/", 1)[1]))
             elif path.startswith("/api/runs/"):
                 pieces = path.strip("/").split("/")
                 if len(pieces) not in (3, 4) or (len(pieces) == 4 and pieces[3] != "export"):
@@ -184,9 +192,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             else:
                 self._error(404, "Route not found.")
         except KeyError:
-            self._error(404, "Run not found. History lasts until the launcher closes.")
+            self._error(404, "Appointment job not found." if path.startswith("/api/appointments/") else
+                        "Run not found. History lasts until the launcher closes.")
         except (ValueError, RuntimeError) as exc:
             self._error(400, str(exc))
+        except OSError:
+            self._error(500, "Could not read local dashboard data.")
 
     def do_POST(self):
         if not self._guard(api=True):
@@ -198,6 +209,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send(200, self.server.service.preview(data))
             elif path == "/api/runs":
                 self._send(201, self.server.service.start(data))
+            elif path == "/api/appointments/plan":
+                self._send(200, self.server.appointments.plan(data))
+            elif path == "/api/appointments":
+                self._send(202, self.server.appointments.start(data))
+            elif path.startswith("/api/appointments/") and path.endswith("/viz") and path.count("/") == 4:
+                self._send(202, self.server.appointments.refresh_viz(path.split("/")[3]))
             elif path == "/api/auction-over/discover":
                 self._send(200, self.server.service.discover(data))
             elif path == "/api/auction-over/discover/cancel":
@@ -205,17 +222,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif path.startswith("/api/runs/") and path.endswith("/cancel") and len(path.strip("/").split("/")) == 4:
                 self._send(200, self.server.service.cancel(path.strip("/").split("/")[2]))
             elif path == "/api/shutdown":
+                if self.server.appointments.busy():
+                    raise RuntimeError("An appointment job is running. Wait for it to finish before quitting.")
                 self.server.service.shutdown()
                 self._send(200, {"stopped": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
             else:
                 self._error(404, "Route not found.")
         except KeyError:
-            self._error(404, "Run not found.")
+            self._error(404, "Appointment job not found." if path.startswith("/api/appointments/") else "Run not found.")
         except ValueError as exc:
             self._error(400, str(exc))
         except RuntimeError as exc:
             self._error(409, str(exc))
+        except OSError:
+            self._error(500, "Could not open local dashboard data.")
 
     def do_OPTIONS(self):
         self._error(403, "Cross-origin requests are blocked.")

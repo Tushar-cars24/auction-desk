@@ -22,6 +22,7 @@
       <nav>
         <button class="nav-item active" data-view="run" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Run auction<span class="nav-key">01</span></button>
         <button class="nav-item" data-view="over"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>Auction over</button>
+        <button class="nav-item" data-view="appointments"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h8m-4-3v6"/></svg>Create new appointment</button>
         <button class="nav-item" data-view="history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 6M3 4v7h7M12 7v5l3 2"/></svg>Run history<span id="history-count" class="nav-count">0</span></button>
         <button class="nav-item" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>Connection settings</button>
       </nav>
@@ -122,6 +123,68 @@
             <div id="results-table-wrap" class="table-scroll" hidden><table class="results-table"><thead><tr><th scope="col">CAR ID</th><th scope="col">RESULT</th><th scope="col">HTTP STATUS</th><th scope="col">DURATION</th><th scope="col">RESPONSE</th><th scope="col"><span class="sr-only">Details</span></th></tr></thead><tbody id="results-body"></tbody></table></div>
             <div id="run-footnote" class="table-footnote" hidden>Each row follows the selected workflow for one car. Follow-on steps require confirmed success; failed or skipped steps appear in details. Requests are never retried automatically.</div>
           </section>
+
+        <section id="view-appointments" class="view" aria-labelledby="appointments-title" hidden>
+          <div class="page-heading"><div><h1 id="appointments-title">Create new appointment</h1><p>Create test appointments through QC and check when the report reaches Viz.</p></div><div class="environment-pill"><span class="environment-dot"></span>Staging environment</div></div>
+          <p id="appointment-availability" class="notice info" role="status">Use the desktop edition of Auction Desk with a configured C2B stage harness.</p>
+          <div id="appointment-error" class="notice error" role="alert" hidden></div>
+          <form id="appointment-form" class="panel" hidden>
+            <div class="panel-heading"><h2>Vehicle and report details</h2></div>
+            <div class="panel-body">
+              <div class="field appointment-mode">
+                <label for="appt-mode">Entry mode</label>
+                <select id="appt-mode">
+                  <option id="appt-prefill-option" value="prefilled" disabled hidden>Prefilled</option>
+                  <option value="manual" selected>Manual entry</option>
+                </select>
+                <small id="appt-mode-hint" hidden>Choose Manual entry to edit the prefilled values.</small>
+              </div>
+              <fieldset id="appt-fields" class="appointment-fields">
+                <legend class="sr-only">Vehicle, report and booking fields</legend>
+                <div class="field-grid">
+                  <div class="field"><label for="appt-make">Make</label><input id="appt-make" maxlength="120" placeholder="Maruti Suzuki" required></div>
+                  <div class="field"><label for="appt-makeId">Make ID</label><input id="appt-makeId" type="number" min="1" max="2147483647" placeholder="21" required></div>
+                  <div class="field"><label for="appt-model">Model</label><input id="appt-model" maxlength="120" placeholder="Swift" required></div>
+                  <div class="field"><label for="appt-modelId">Model ID</label><input id="appt-modelId" type="number" min="1" max="2147483647" placeholder="146" required></div>
+                  <div class="field"><label for="appt-variant">Variant</label><input id="appt-variant" maxlength="120" placeholder="VXI" required></div>
+                  <div class="field"><label for="appt-variantId">Variant ID</label><input id="appt-variantId" type="number" min="1" max="2147483647" placeholder="7406" required></div>
+                  <div class="field"><label for="appt-year">Manufacturing year</label><input id="appt-year" type="number" min="1900" max="2100" placeholder="2022" required></div>
+                  <div class="field"><label for="appt-registrationStateId">Registration state ID</label><input id="appt-registrationStateId" type="number" min="1" max="2147483647" required><small>1 Delhi, 2 Haryana, 3 Uttar Pradesh, 14 Maharashtra, 19 Karnataka</small></div>
+                  <div class="field"><label for="appt-insuranceType">Insurance type</label><select id="appt-insuranceType"><option value="">Blank</option><option>Comprehensive</option><option>Zero Depreciation</option><option>3rd Party</option><option>Insurance Expired</option></select></div>
+                  <div class="field"><label for="appt-carRegion">Car region ID</label><input id="appt-carRegion" type="number" min="1" max="2147483647" required><small>Use the selected store's stage region.</small></div>
+                </div>
+                <div class="form-divider"></div>
+                <h3>Booking location</h3>
+                <div class="field-grid">
+                  <div class="field"><label for="appt-storeName">Store name</label><input id="appt-storeName" maxlength="120" required></div>
+                  <div class="field"><label for="appt-storeId">Store ID</label><input id="appt-storeId" type="number" min="1" required></div>
+                  <div class="field"><label for="appt-storeCityId">Store city ID</label><input id="appt-storeCityId" type="number" min="1" required></div>
+                  <div class="field"><label for="appt-stateId">Booking state ID</label><input id="appt-stateId" type="number" min="1" required></div>
+                  <div class="field"><label for="appt-zoneId">Zone ID</label><input id="appt-zoneId" type="number" min="1" required></div>
+                  <div class="field"><label for="appt-slotTime">Slot time (IST)</label><input id="appt-slotTime" type="time"><small>Leave blank to use the earliest available slots.</small></div>
+                  <div class="field"><label for="appt-lat">Latitude</label><input id="appt-lat" type="number" min="-90" max="90" step="any" required></div>
+                  <div class="field"><label for="appt-lng">Longitude</label><input id="appt-lng" type="number" min="-180" max="180" step="any" required></div>
+                </div>
+              </fieldset>
+              <div class="form-divider"></div>
+              <div class="field-grid">
+                <div class="field"><label for="appt-count">Appointments</label><input id="appt-count" type="number" min="1" max="1000" value="1" required></div>
+                <div class="field"><label for="appt-workers">Parallel workers</label><input id="appt-workers" type="number" min="1" max="4" value="1" required></div>
+              </div>
+              <div class="settings-actions"><button id="appointment-plan" type="submit" class="button primary" disabled>Check availability</button></div>
+              <div id="appointment-review" class="notice info" hidden>
+                <p id="appointment-plan-summary" role="status"></p>
+                <ul id="appointment-slots"></ul>
+                <button id="appointment-create" type="button" class="button primary" disabled>Create appointments</button>
+              </div>
+            </div>
+          </form>
+          <section id="appointment-results" class="panel results-panel" aria-labelledby="appointment-results-title" hidden>
+            <div class="panel-heading"><div><h2 id="appointment-results-title">Appointment results</h2><p id="appointment-progress" role="status"></p></div><button id="appointment-viz" type="button" class="button secondary" disabled>Refresh Viz status</button></div>
+            <p id="appointment-job-error" class="notice error" role="status" hidden></p>
+            <div class="table-scroll"><table class="results-table appointment-table"><thead><tr><th scope="col">Appointment ID</th><th scope="col">Car ID</th><th scope="col">QC status</th><th scope="col">Viz event</th></tr></thead><tbody id="appointment-rows"></tbody></table></div>
+          </section>
+        </section>
 
         <section id="view-history" class="view" aria-labelledby="history-title" hidden><div class="page-heading"><div><div class="eyebrow">SESSION ACTIVITY</div><h1 id="history-title">Run history</h1><p>Review auction runs from this launcher session.</p></div><button id="refresh-history" class="button secondary" type="button">Refresh history</button></div><div class="notice info">History stays available while the launcher is open. Export a run to keep a copy.</div><div id="history-empty" class="panel empty-state"><span class="empty-icon"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 15a11 11 0 1 1 3 10M5 6v9h9M16 9v8l5 3"/></svg></span><strong>No runs yet</strong><p>Start with a dry run to check your request configuration.</p><button type="button" class="button primary" data-go-run>Configure auction</button></div><div id="history-table-wrap" class="panel table-scroll" hidden><table class="history-table"><thead><tr><th scope="col">AUCTION</th><th scope="col">STARTED</th><th scope="col">MODE</th><th scope="col">PROGRESS</th><th scope="col">STATUS</th><th scope="col"><span class="sr-only">View</span></th></tr></thead><tbody id="history-body"></tbody></table></div></section>
 
