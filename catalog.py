@@ -6,7 +6,6 @@ are never auction identifiers. This module performs no network I/O.
 from __future__ import annotations
 
 import copy
-import math
 import re
 
 CATALOG_URL = "https://catalog-service-stage.qac24svc.dev/v2/catalog"
@@ -14,6 +13,7 @@ C2D_URL = "https://dealer-api-gateway-stage.qac24svc.dev/c24-bff/api/v1/listing?
 MAX_DISCOVERY_PAGES = 1000
 MAX_DISCOVERY_CARS = 10000
 MAX_LISTING_RESPONSE_BYTES = 2 * 1024 * 1024
+C2D_PAGE_LIMIT = 10
 SORT = [{"key": "sort", "subItems": [{"key": "1", "order": "desc", "subTitle": "Cars24 Recommended", "title": "Cars24Recommended", "label": "Default", "default": True}], "title": "Sort by", "type": "sort"}]
 
 
@@ -30,7 +30,7 @@ def listing_request(source, page, token, timestamp, metadata):
     shared = {"filters": copy.deepcopy(SORT), "searchFilter": [], "dynamicFiltersV2": [], "utm_source": "android"}
     if source == "c2d":
         return C2D_URL, dict(shared, sessionTimestamp=metadata.get("sessionTimestamp", timestamp),
-                            pagination={"page": page, "offset": 0, "limit": 10}, query="", type="text_search",
+                            pagination={"page": page, "offset": 0, "limit": C2D_PAGE_LIMIT}, query="", type="text_search",
                             visibleAppointmentIds=[], tabName="C2D", dynamicFilters=[])
     shared.update(isReload=True, page=page, token=token, ocb_toggle=False,
                   served_time_stamp=metadata.get("servedTimestamp", 0))
@@ -68,6 +68,8 @@ def _car_ids(cars):
 def _check_envelope(value):
     if not isinstance(value, dict):
         raise ValueError("Unsupported listing response. Expected the source-defined listing object.")
+    if "SUCCESS" in value and value["SUCCESS"] is not True:
+        raise ValueError("Listing API did not confirm SUCCESS=true; no partial list was accepted.")
     if value.get("success") is False or value.get("isSuccess") is False:
         raise ValueError("Listing API reported failure; no partial list was accepted.")
     if any(value.get(key) not in (None, "", False, [], {}) for key in ("error", "errors")):
@@ -112,29 +114,63 @@ def parse_page(body, source, requested_page):
         return {"ids": _car_ids(cars), "total": total, "pageSize": page_size, "metadata": metadata}
     if source != "c2d":
         raise ValueError("Unknown listing source.")
-    # The BFF mapping is configured remotely. Accept only one explicit envelope
-    # containing the exact downstream SearchResponseV2 shape, never a recursive search.
+    # CAPI transforms raw Catalog search results into grouped cars and flat
+    # pagination. BFF may unwrap its API envelope and remove empty arrays/maps.
+    # Only the explicit known envelopes and source-defined fields are accepted.
     candidates = []
     for value in (body, body.get("detail"), body.get("data")):
-        if isinstance(value, dict) and "cars" in value and "pagination" in value:
-            candidates.append(value)
+        if not isinstance(value, dict):
+            continue
+        _check_envelope(value)
+        raw = "cars" in value or "pagination" in value
+        grouped = any(key in value for key in ("filtered", "other", "currentPage", "totalPages", "totalCount"))
+        if raw and grouped:
+            raise ValueError("Ambiguous Touch & Buy listing response contains both raw and grouped formats.")
+        if raw or grouped:
+            candidates.append((value, "raw" if raw else "grouped"))
     if len(candidates) != 1:
-        raise ValueError("Unsupported Touch & Buy listing response. Expected one cars/pagination object at root, detail, or data.")
-    detail = candidates[0]
-    _check_envelope(detail)
+        raise ValueError("Unsupported Touch & Buy listing response. Expected one raw catalog or grouped CAPI listing at root, detail, or data.")
+    detail, format_name = candidates[0]
     if "tabName" in detail and (not isinstance(detail["tabName"], str) or detail["tabName"].lower() != "c2d"):
         raise ValueError("Touch & Buy listing returned a different or invalid tab name.")
-    pagination = detail.get("pagination")
-    if not isinstance(pagination, dict):
-        raise ValueError("Touch & Buy pagination is missing.")
+    if format_name == "raw":
+        pagination = detail.get("pagination")
+        if not isinstance(pagination, dict):
+            raise ValueError("Touch & Buy pagination is missing.")
+        page_size = _integer(pagination.get("pageSize"), "pageSize", 1)
+        total = _integer(pagination.get("totalCount"), "totalCount")
+        if "cars" not in detail and total != 0:
+            raise ValueError("Touch & Buy listing omitted cars before its total was reached.")
+        rows = detail.get("cars", [])
+        if not isinstance(rows, list):
+            raise ValueError("Touch & Buy listing cars must be an array.")
+        if pagination.get("nextCursor") not in (None, ""):
+            raise ValueError("Unsupported Touch & Buy listing cursor; no partial list was accepted.")
+    else:
+        pagination = detail
+        page_size = C2D_PAGE_LIMIT  # ListingAppResponse omits the requested limit.
+        total = _integer(detail.get("totalCount"), "totalCount")
+        rows = []
+        for group in ("filtered", "other"):
+            block = detail.get(group)
+            if block is None:
+                continue
+            if not isinstance(block, dict):
+                raise ValueError("Touch & Buy grouped car entries must be objects.")
+            # BFF removes an empty cars array even if its global group total is
+            # positive. Never infer page contents from those global totals.
+            cars = block.get("cars", [])
+            if not isinstance(cars, list):
+                raise ValueError("Touch & Buy grouped cars must be arrays.")
+            rows.extend(cars)
     current = _integer(pagination.get("currentPage"), "currentPage")
-    page_size = _integer(pagination.get("pageSize"), "pageSize", 1)
-    total = _integer(pagination.get("totalCount"), "totalCount")
     pages = _integer(pagination.get("totalPages"), "totalPages")
-    if current != requested_page or pages != math.ceil(total / page_size):
+    expected_pages = (total + page_size - 1) // page_size
+    if current != requested_page or pages != expected_pages or (pages == 0 and current != 0) or (pages > 0 and current >= pages):
         raise ValueError("Touch & Buy pagination is inconsistent; no partial list was accepted.")
-    if pagination.get("nextCursor") not in (None, ""):
-        raise ValueError("Unsupported Touch & Buy listing cursor; no partial list was accepted.")
-    timestamp = _integer(detail.get("sessionTimestamp"), "sessionTimestamp")
-    return {"ids": _car_ids(detail["cars"]), "total": total, "pageSize": page_size,
+    expected_rows = min(page_size, total - current * page_size)
+    if len(rows) != expected_rows:
+        raise ValueError("Touch & Buy listing row counts conflict with pagination; no partial list was accepted.")
+    timestamp = _integer(detail.get("sessionTimestamp"), "sessionTimestamp", 1)
+    return {"ids": _car_ids(rows), "total": total, "pageSize": page_size,
             "metadata": {"sessionTimestamp": timestamp}}

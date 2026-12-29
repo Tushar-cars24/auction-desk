@@ -25,7 +25,7 @@ import catalog
 
 BASE_URL = "https://auction-service-stage.qac24svc.dev"
 BID_BASE_URL = BASE_URL
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 DEFAULT_DEVICE_ID = "b6f04e3e5b116af2"
 USER_AGENT = f"AuctionDesk/{APP_VERSION}"
 WORKFLOWS = {
@@ -533,6 +533,8 @@ class AuctionService:
                     except (ValueError, TypeError) as exc:
                         raise ValueError("Listing response was not complete valid JSON; no partial list was accepted.") from exc
                     parsed = catalog.parse_page(body, kind, page)
+                    if kind == "c2d" and "sessionTimestamp" in metadata and parsed["metadata"]["sessionTimestamp"] != metadata["sessionTimestamp"]:
+                        raise ValueError("Touch & Buy session timestamp changed during discovery; no partial list was accepted.")
                     pages += 1
                     if total is None:
                         total, page_size = parsed["total"], parsed["pageSize"]

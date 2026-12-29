@@ -8,6 +8,7 @@
   const MAX_OVER_CARS = 10000;
   const MAX_LISTING_BYTES = 2 * 1024 * 1024;
   const MAX_LISTING_PAGES = 1000;
+  const C2D_PAGE_SIZE = 10;
   const OVER_SOURCES = ["manual", "live", "ocb", "c2d", "all"];
   const SOURCE_NAMES = { live: "Live", ocb: "OCB", c2d: "Touch & Buy" };
   const CATALOG_URL = "https://catalog-service-stage.qac24svc.dev/v2/catalog";
@@ -274,7 +275,7 @@
     if (source === "c2d") {
       return { url: C2D_LISTING_URL, headers: listingHeaders(session), payload: {
         filters: listingSort(), sessionTimestamp: state.timestamp,
-        pagination: { page: state.page, offset: 0, limit: 10 }, query: "", type: "text_search",
+        pagination: { page: state.page, offset: 0, limit: C2D_PAGE_SIZE }, query: "", type: "text_search",
         visibleAppointmentIds: [], tabName: "C2D", searchFilter: [], dynamicFiltersV2: [], dynamicFilters: [], utm_source: "android",
       } };
     }
@@ -294,7 +295,7 @@
     if (!record(body)) throw new ApiError("Unsupported listing response; no partial list is available.");
     const empty = (value) => value == null || value === false || value === 0 || value === "" || (Array.isArray(value) && value.length === 0) || (record(value) && Object.keys(value).length === 0);
     for (const item of [body, record(body.detail) ? body.detail : {}, record(body.data) ? body.data : {}]) {
-      if (item.success === false || item.isSuccess === false || !empty(item.error) || !empty(item.errors)
+      if ((own(item, "SUCCESS") && item.SUCCESS !== true) || item.success === false || item.isSuccess === false || !empty(item.error) || !empty(item.errors)
           || (typeof item.status === "number" && item.status >= 400)
           || (typeof item.status === "string" && ["error", "failed", "failure"].includes(item.status.toLowerCase()))) throw new ApiError("The listing API reported a failure; no partial list is available.");
       if (item.isListingRestricted === true) throw new ApiError("The listing is restricted and cannot enumerate every auction.");
@@ -305,20 +306,48 @@
     listingFailure(body);
     let rows, total, pageSize, timestamp, offset = "";
     if (source === "c2d") {
-      const candidates = [body, body.detail, body.data].filter((item) => record(item) && Array.isArray(item.cars) && record(item.pagination));
-      if (candidates.length !== 1) throw new ApiError("Unsupported Touch & Buy listing response. Expected cars and pagination in one root, detail, or data object; no partial list is available.");
-      const detail = candidates[0], paging = detail.pagination;
-      if (detail.tabName != null && (typeof detail.tabName !== "string" || detail.tabName.toLowerCase() !== "c2d")) throw new ApiError("Touch & Buy listing returned a different tab; no partial list is available.");
+      // Catalog returns raw cars/pagination; CAPI partitions the same cars into
+      // filtered/other with flat metadata, then the BFF removes empty arrays/maps.
+      const candidates = [];
+      for (const item of [body, body.detail, body.data]) {
+        if (!record(item)) continue;
+        const raw = own(item, "cars") || own(item, "pagination");
+        const grouped = ["filtered", "other", "currentPage", "totalPages", "totalCount"].some((key) => own(item, key));
+        if (raw && grouped) throw new ApiError("Ambiguous Touch & Buy listing formats; no partial list is available.");
+        if (raw || grouped) candidates.push({ detail: item, raw });
+      }
+      if (candidates.length !== 1) throw new ApiError("Unsupported or ambiguous Touch & Buy listing response. Expected one raw Catalog or grouped CAPI listing; no partial list is available.");
+      const { detail, raw } = candidates[0];
+      if (own(detail, "tabName") && (typeof detail.tabName !== "string" || detail.tabName.toLowerCase() !== "c2d")) throw new ApiError("Touch & Buy listing returned a different tab; no partial list is available.");
       if (detail.isListingRestricted === true) throw new ApiError("The listing is restricted and cannot enumerate every auction.");
+      const paging = raw ? detail.pagination : detail;
+      if (!record(paging)) throw new ApiError("Touch & Buy pagination is missing; no partial list is available.");
       if (paging.nextCursor != null && paging.nextCursor !== "") throw new ApiError("Touch & Buy cursor pagination is unsupported; no partial list is available.");
       const current = listingInteger(paging.currentPage, "currentPage");
       if (current !== state.page) throw new ApiError("Touch & Buy listing returned an unexpected page; no partial list is available.");
       total = listingInteger(paging.totalCount, "totalCount");
-      pageSize = listingInteger(paging.pageSize, "pageSize", 1);
+      pageSize = raw ? listingInteger(paging.pageSize, "pageSize", 1) : C2D_PAGE_SIZE;
       const totalPages = listingInteger(paging.totalPages, "totalPages");
-      if (totalPages !== Math.ceil(total / pageSize) || (total > 0 && current >= totalPages)) throw new ApiError("Touch & Buy pagination totals are inconsistent; no partial list is available.");
-      timestamp = listingInteger(detail.sessionTimestamp, "sessionTimestamp");
-      rows = detail.cars;
+      if (totalPages !== Math.ceil(total / pageSize) || (total > 0 ? current >= totalPages : current !== 0)) throw new ApiError("Touch & Buy pagination totals are inconsistent; no partial list is available.");
+      timestamp = listingInteger(detail.sessionTimestamp, "sessionTimestamp", 1);
+      if (state.page > 0 && timestamp !== state.timestamp) throw new ApiError("Touch & Buy listing snapshot changed between pages; no partial list is available.");
+      if (raw) {
+        if (!own(detail, "cars") && total === 0) rows = [];
+        else if (!Array.isArray(detail.cars)) throw new ApiError("Touch & Buy cars must be an array; no partial list is available.");
+        else rows = detail.cars;
+      } else {
+        rows = [];
+        for (const name of ["filtered", "other"]) {
+          const group = detail[name];
+          if (group == null) continue;
+          if (!record(group)) throw new ApiError("Unsupported Touch & Buy car group; no partial list is available.");
+          if (!own(group, "cars")) continue; // BFF removes empty cars, but leaves global group totals.
+          if (!Array.isArray(group.cars)) throw new ApiError("Touch & Buy group cars must be an array; no partial list is available.");
+          rows.push(...group.cars);
+        }
+      }
+      const expectedRows = Math.min(pageSize, total - current * pageSize);
+      if (rows.length !== expectedRows) throw new ApiError("Touch & Buy page row count does not match pagination; no partial list is available.");
     } else {
       const detail = body.detail;
       if (body.status !== 200 || !record(detail)) throw new ApiError(`Unsupported ${SOURCE_NAMES[source]} listing response; no partial list is available.`);
@@ -429,7 +458,7 @@
       data.defaults.verifyTls = true;
       data.defaults.workflow = "auction_only";
       data.defaults.stepDelaySeconds = data.defaults.stepDelaySeconds ?? 1;
-      data.runtime = { ...data.runtime, mode: "browser", version: data.runtime?.version || "1.3.1" };
+      data.runtime = { ...data.runtime, mode: "browser", version: data.runtime?.version || "1.3.2" };
       return data;
     }
 

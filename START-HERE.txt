@@ -1,13 +1,13 @@
 AUCTION DESK - SHARE AND START
 
-VERSION 1.3.1
+VERSION 1.3.2
 
 WORKFLOW AND ROUTE UPDATE
 All three types use https://auction-service-stage.qac24svc.dev. Live keeps
 /internal/v1/auction; OCB and Touch & Buy now use /v1/requestBid.
 Finish any active queue and export results,
 then hard reload the browser dashboard: Command+Shift+R on Mac or Ctrl+Shift+R
-on Windows. Check the sidebar shows v1.3.1 and Review requests shows this host.
+on Windows. Check the sidebar shows v1.3.2 and Review requests shows this host.
 Saved settings using the old auction-api-stage.qac24svc.dev default migrate to
 the service host. Custom origins remain available in Connection settings.
 

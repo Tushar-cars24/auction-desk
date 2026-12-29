@@ -14,7 +14,7 @@ succeeded. Public HTTPS checks returned HTTP 200 for the dashboard and all
 required static assets, which matched the tested build. This verifies the
 published interface; a successful auction POST remains unverified.
 
-## Version 1.3.1 and request routes
+## Version 1.3.2 and request routes
 
 All three auction types default to `https://auction-service-stage.qac24svc.dev`.
 OCB and Touch & Buy now use `/v1/requestBid`. Live keeps its existing
@@ -28,7 +28,7 @@ OCB and Touch & Buy now use `/v1/requestBid`. Live keeps its existing
 
 After the updated deployment succeeds, finish any active queue and export its
 results before hard reloading the dashboard. Use Command+Shift+R on Mac or
-Ctrl+Shift+R on Windows, check for **v1.3.1** in the sidebar, and inspect the full
+Ctrl+Shift+R on Windows, check for **v1.3.2** in the sidebar, and inspect the full
 URL in Review requests. Saved `auction-api-stage.qac24svc.dev` defaults migrate
 to the service host. Custom origins remain available in Connection settings.
 Existing desktop installations need a newly built package to update their

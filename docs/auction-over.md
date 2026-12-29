@@ -79,15 +79,60 @@ uses the reported total and audited page progression; the service's legacy
 `isLastPage` flag alone is unreliable. Restricted listings and inconsistent
 counts fail rather than claiming to enumerate all cars.
 
-The underlying C2D response has `cars`, `sessionTimestamp`, and `pagination`
-containing zero-based `currentPage`, `pageSize`, `totalCount`, and `totalPages`.
-The client accepts this exact structure at the root or an explicit `detail` or
-`data` envelope. It does not recursively search arbitrary JSON for IDs. The BFF
-response mapping is configured remotely and cannot be proven from the local
-checkout. An unsupported deployed mapping stops discovery with an error; supply
-a sanitized response sample to add its exact contract. No unverified partial
-list is marked over. Nonempty unsupported cursors, invalid IDs, missing pages,
-repeated pages, unexpected totals, and configured discovery limits also fail.
+Touch & Buy has two source-backed listing formats. The raw Catalog response has
+`cars`, `sessionTimestamp`, and nested `pagination` with zero-based `currentPage`,
+`pageSize`, `totalCount`, and `totalPages`. CAPI's app listing response instead
+partitions the same cars into `filtered.cars` and `other.cars`, and exposes
+`currentPage`, `totalPages`, `totalCount`, and `sessionTimestamp` directly on the
+listing object. Its `ApiResponse` envelope uses uppercase `SUCCESS` and `data`:
+
+```json
+{
+  "SUCCESS": true,
+  "status": 200,
+  "data": {
+    "filtered": {"cars": [{"carInfo": {"carId": 123456}}], "total": 1},
+    "other": {"cars": [], "total": 0},
+    "currentPage": 0,
+    "totalPages": 1,
+    "totalCount": 1,
+    "sessionTimestamp": 1234567890
+  }
+}
+```
+
+The example is synthetic. Both formats are supported at the root or an explicit
+`detail` or `data` envelope. Exactly one listing format and container must be
+present. IDs come only from the known arrays' `carInfo.carId`; recommendation
+rails and appointment IDs are excluded. Group-level totals are global counts
+and are not used as page lengths or to prove completeness.
+
+The BFF returns the configured mapping directly and removes empty arrays and
+maps recursively. A valid empty `cars` array can therefore disappear, including
+an empty group on a page that contains cars in the other group. The parser
+handles these omissions only with the full metadata for a recognized format.
+Missing car rows with a positive expected page count remain failures.
+
+The submitted page limit is 10. CAPI omits `pageSize`, so its flat metadata uses
+that same shared request limit. Both formats must have consistent page numbers,
+`totalPages = ceil(totalCount / pageSize)`, and exactly the expected number of
+rows for the page's offset. The session timestamp must be positive and remain
+unchanged after the first page; it is forwarded in epoch seconds. Missing or null
+timestamps cannot confirm an empty CAPI response. Explicit `SUCCESS: false` or a
+nonboolean success flag rejects the listing even when HTTP status is 200.
+
+The modern dealer gateway matches `/c24-bff/**`, removes the first path segment,
+and forwards the supplied endpoint to BFF `/api/v1/listing`. No response wrapper
+is attached to that gateway route.
+
+These contracts are traced through the local `capi-service` ListingController,
+C2dListingAggregator, CatalogSearchClient, ListingResponseCombiner, and
+ListingAppResponse; Catalog-Service's C2dTabProcessor and SearchResponseV2; and
+BFF Engine.Execute/removeNullFields. The active BFF aggregation is loaded
+remotely and is absent from the checkout, so an additional unsupported mapping
+still stops discovery. The parser never recursively searches arbitrary JSON for
+IDs. No partial list is marked over after invalid metadata, duplicate IDs,
+changed snapshots, unsupported cursors, or an error on any page.
 
 Listings are a snapshot rather than an atomic database transaction. Dynamic
 changes may invalidate pagination and require another fetch. API network/VPN,

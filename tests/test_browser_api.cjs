@@ -1008,7 +1008,7 @@ test("discovery rejects unsupported, restricted, inconsistent, repeated and inco
 });
 
 test("Touch & Buy discovery rejects cursors, ambiguous envelopes, wrong pages and invalid page totals", async () => {
-  for (const body of [touchPage([123], { nextCursor: "unsupported" }), touchPage([123], { currentPage: 1 }), touchPage([123], { totalPages: 5 }), { ...touchPage([123]), detail: touchPage([123]) }, { ...touchPage([123]), tabName: "OTHER" }, { ...touchPage([123]), isListingRestricted: true }, { ...touchPage([123]), sessionTimestamp: null }]) {
+  for (const body of [touchPage([123], { nextCursor: "unsupported" }), touchPage([123], { currentPage: 1 }), touchPage([123], { totalPages: 5 }), touchPage([123], { totalCount: 3, totalPages: 2 }), { ...touchPage([123]), detail: touchPage([123]) }, { ...touchPage([123]), tabName: "OTHER" }, { ...touchPage([123]), isListingRestricted: true }, { ...touchPage([123]), sessionTimestamp: null }]) {
     const api = create(async () => jsonReply(body));
     assert.equal((await call(api, "/api/auction-over/discover", discoveryInput("c2d"))).status, 400);
   }
@@ -1139,4 +1139,164 @@ test("listing error details redact before clipping and retain HTTP context for H
     assert.equal(body.error.includes("private proxy page"), false);
     assert.equal(Object.hasOwn(body, "carIds"), false);
   }
+});
+
+function capiListingPage(filtered, other, extra = {}) {
+  const count = filtered.length + other.length;
+  return {
+    SUCCESS: true, status: 200, data: {
+      filtered: { cars: filtered.map(listingCar), total: 99 },
+      other: { cars: other.map(listingCar), total: -88 },
+      currentPage: 0, totalPages: Math.ceil(count / 10), totalCount: count,
+      sessionTimestamp: 678000,
+      metaData: { leadBanner: "synthetic.png", carInfo: { carId: 777777 } },
+      ...extra,
+    },
+  };
+}
+
+test("Touch & Buy CAPI grouped responses enumerate eleven cars across two pages with the source request limit", async () => {
+  const requests = [];
+  const api = create(async (url, options) => {
+    const body = JSON.parse(options.body); requests.push({ url, options, body });
+    return jsonReply(body.pagination.page === 0
+      ? capiListingPage([101, 102, 103], [104, 105, 106, 107, 108, 109, 110], { totalCount: 11, totalPages: 2 })
+      : capiListingPage([], [111], { filtered: { total: 99 }, currentPage: 1, totalCount: 11, totalPages: 2 }));
+  });
+  const result = await api.discover(discoveryInput("c2d"));
+  assert.deepEqual(result.carIds, Array.from({ length: 11 }, (_, index) => String(101 + index)));
+  assert.deepEqual(result.sources, [{ type: "c2d", count: 11, pages: 2 }]);
+  assert.equal(result.complete, true);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].body.pagination, { page: 0, offset: 0, limit: 10 });
+  assert.deepEqual(requests[1].body.pagination, { page: 1, offset: 0, limit: 10 });
+  assert.equal(requests[1].body.sessionTimestamp, 678000);
+  assert.equal(requests.every((item) => item.options.headers["X-Device-Id"] === fixedDevice), true);
+  assert.equal(requests.every((item) => item.url.includes("c24-bff/api/v1/listing")), true);
+  assert.equal(JSON.stringify(result).includes("777777"), false);
+  assert.deepEqual(api.listRuns(), []);
+});
+
+test("grouped CAPI listings support one explicit root, detail or data container and BFF-omitted empty car arrays", async () => {
+  for (const wrapper of ["root", "detail", "data"]) {
+    const detail = capiListingPage([], [123]).data;
+    detail.filtered = { total: 99 }; // Global group totals do not describe rows in this page.
+    const response = wrapper === "root" ? detail : { SUCCESS: true, status: 200, [wrapper]: detail };
+    const api = create(async () => jsonReply(response));
+    const result = await api.discover(discoveryInput("c2d"));
+    assert.deepEqual(result.carIds, ["123"]);
+  }
+  const validEmpty = [
+    { tabName: "c2d", pagination: { currentPage: 0, pageSize: 10, totalCount: 0, totalPages: 0 }, sessionTimestamp: 678000 },
+    capiListingPage([], [], { filtered: { total: 0 }, other: { total: 0 } }),
+    { SUCCESS: true, status: 200, data: { currentPage: 0, totalCount: 0, totalPages: 0, sessionTimestamp: 678000 } },
+  ];
+  for (const response of validEmpty) {
+    const api = create(async () => jsonReply(response));
+    const result = await api.discover(discoveryInput("c2d"));
+    assert.deepEqual(result.carIds, []);
+    assert.equal(result.complete, true);
+  }
+});
+
+test("CAPI default zero metadata without a confirmed timestamp is never accepted as an empty listing", async () => {
+  for (const sessionTimestamp of [undefined, null, 0, "678000", -1]) {
+    const response = capiListingPage([], [], { sessionTimestamp });
+    const api = create(async () => jsonReply(response));
+    const result = await call(api, "/api/auction-over/discover", discoveryInput("c2d"));
+    assert.equal(result.status, 400);
+    assert.equal(Object.hasOwn(await result.json(), "carIds"), false);
+  }
+});
+
+test("uppercase CAPI SUCCESS false or non-boolean rejects even an HTTP200 response with valid car data", async () => {
+  for (const success of [false, "true", 1, null]) {
+    for (const field of ["root", "data"]) {
+      const body = capiListingPage([123], []);
+      if (field === "root") body.SUCCESS = success; else body.data.SUCCESS = success;
+      const api = create(async () => jsonReply(body));
+      const response = await call(api, "/api/auction-over/discover", discoveryInput("c2d"));
+      assert.equal(response.status, 400);
+      assert.equal(Object.hasOwn(await response.json(), "carIds"), false);
+    }
+  }
+});
+
+test("flat CAPI pagination and car-group contradictions fail without returning a partial list", async () => {
+  const invalid = [
+    { currentPage: 1 }, { currentPage: -1 }, { currentPage: "0" }, { totalCount: "1" }, { totalCount: -1 },
+    { totalCount: 10001, totalPages: 1001 }, { totalPages: 0 }, { totalPages: "1" },
+    { totalCount: 11, totalPages: 1 }, { totalCount: 0, totalPages: 0 },
+    { filtered: "not a group" }, { filtered: { cars: null } }, { other: { cars: {} } },
+    { filtered: { total: 1 }, other: { total: 1 } },
+    { filtered: { cars: [{ carId: 123 }] }, other: null },
+    { filtered: { cars: [listingCar(123)] }, other: { cars: [listingCar(123)] }, totalCount: 2 },
+  ];
+  for (const changes of invalid) {
+    const api = create(async () => jsonReply(capiListingPage([123], [], changes)));
+    const response = await call(api, "/api/auction-over/discover", discoveryInput("c2d"));
+    assert.equal(response.status, 400, JSON.stringify(changes));
+    assert.equal(Object.hasOwn(await response.json(), "carIds"), false);
+    assert.deepEqual(api.listRuns(), []);
+  }
+  for (const firstCount of [9, 10]) {
+    let requests = 0;
+    const api = create(async () => {
+      requests++;
+      return jsonReply(requests === 1
+        ? capiListingPage([], Array.from({ length: firstCount }, (_, index) => 100 + index), { totalCount: 11, totalPages: 2 })
+        : capiListingPage([], [110, 111], { currentPage: 1, totalCount: 11, totalPages: 2 }));
+    });
+    const response = await call(api, "/api/auction-over/discover", discoveryInput("c2d"));
+    assert.equal(response.status, 400);
+    const error = await response.json();
+    assert.match(error.error, /page row count/);
+    assert.equal(Object.hasOwn(error, "carIds"), false);
+    assert.equal(requests, firstCount === 9 ? 1 : 2);
+  }
+});
+
+test("raw and grouped listing formats cannot be mixed or duplicated across explicit containers", async () => {
+  const raw = touchPage([123]);
+  const grouped = capiListingPage([456], []).data;
+  for (const response of [
+    { ...raw, filtered: null },
+    { ...grouped, pagination: {} },
+    { ...raw, data: grouped },
+    { data: grouped, detail: raw },
+    { data: grouped, detail: { pagination: "malformed" } },
+    { data: { ...grouped, cars: [] } },
+  ]) {
+    const api = create(async () => jsonReply(response));
+    const result = await call(api, "/api/auction-over/discover", discoveryInput("c2d"));
+    assert.equal(result.status, 400);
+    assert.match((await result.json()).error, /[Aa]mbiguous/);
+  }
+});
+
+test("CAPI listing snapshots must stay stable after the first server-confirmed page", async () => {
+  const api = create(async (_url, options) => {
+    const page = JSON.parse(options.body).pagination.page;
+    return jsonReply(page === 0
+      ? capiListingPage([], Array.from({ length: 10 }, (_, index) => 100 + index), { totalCount: 11, totalPages: 2 })
+      : capiListingPage([], [110], { currentPage: 1, totalCount: 11, totalPages: 2, sessionTimestamp: 678001 }));
+  });
+  const result = await call(api, "/api/auction-over/discover", discoveryInput("c2d"));
+  assert.equal(result.status, 400);
+  assert.match((await result.json()).error, /snapshot changed/);
+  assert.deepEqual(api.listRuns(), []);
+});
+
+test("All discovery includes grouped Touch & Buy cars after both legacy catalogs and deduplicates the union", async () => {
+  const requests = [];
+  const api = create(async (url, options) => {
+    const body = JSON.parse(options.body); requests.push(url);
+    return jsonReply(body.tab_name === "bidding" ? catalogPage([101]) : body.tab_name === "ocb" ? catalogPage([202]) : capiListingPage([202], [303]));
+  });
+  const result = await api.discover(discoveryInput("all"));
+  assert.deepEqual(result.carIds, ["101", "202", "303"]);
+  assert.equal(result.duplicateCount, 1);
+  assert.deepEqual(result.sources.map((source) => source.type), ["live", "ocb", "c2d"]);
+  assert.equal(requests.length, 3);
+  assert.equal(requests.some((url) => url.includes("trigger/over")), false);
 });

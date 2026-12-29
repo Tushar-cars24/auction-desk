@@ -33,12 +33,12 @@ manually from the repository's Actions tab. In **Settings > Pages**, select
 See [the GitHub Pages guide](docs/github-pages.md) for deployment, local preview,
 API requirements, and troubleshooting.
 
-Version 1.3.1 uses `https://auction-service-stage.qac24svc.dev` for all three
+Version 1.3.2 uses `https://auction-service-stage.qac24svc.dev` for all three
 auction types. Live keeps `/internal/v1/auction`; OCB and Touch & Buy use
 `https://auction-service-stage.qac24svc.dev/v1/requestBid`.
 To update an existing browser tab, finish the
 active queue and export results, then hard reload with Command+Shift+R on Mac or
-Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.3.1** and Review
+Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.3.2** and Review
 requests shows the service host. Saved settings that use the old
 `auction-api-stage.qac24svc.dev` default migrate to the new default; custom
 origins remain available in Connection settings.
@@ -107,6 +107,11 @@ request posts only the numeric car ID to `/v1/auction/trigger/over`; success
 requires HTTP 2xx and the literal response `true`. History and exports show
 per-car outcomes. See [the Auction over guide](docs/auction-over.md) for listing
 pagination, access scope, limits, and unsupported-response handling.
+
+Version 1.3.2 supports both the raw Catalog Touch & Buy response and CAPI's
+app-facing grouped response with flat pagination. It also handles the BFF's
+removal of empty car arrays while still requiring complete page and snapshot
+metadata. See the Auction over guide for the exact contracts.
 
 ## Share and open the desktop version
 

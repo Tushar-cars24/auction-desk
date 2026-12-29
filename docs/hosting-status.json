@@ -12,7 +12,7 @@
   "verification": {
     "httpStatus": 200,
     "allRequiredAssetsMatchTestedBuild": true,
-    "automatedTestsPassed": 208,
+    "automatedTestsPassed": 223,
     "auctionRequestsSent": false,
     "routing": {
       "baseUrl": "https://auction-service-stage.qac24svc.dev",
@@ -54,9 +54,16 @@
       "deviceIdPattern": "[A-Za-z0-9_-]{8,128}",
       "sanitizedServerErrors": true,
       "fixedDeviceIdForAllExternalCalls": true,
-      "deviceIdSource": "backend.DEFAULT_DEVICE_ID"
+      "deviceIdSource": "backend.DEFAULT_DEVICE_ID",
+      "supportedTouchAndBuyFormats": [
+        "raw-catalog",
+        "grouped-capi"
+      ],
+      "bffEmptyArrayCleanupSupported": true,
+      "strictTouchAndBuyPageRows": true,
+      "stableTouchAndBuySnapshot": true
     }
   },
-  "applicationVersion": "1.3.1",
+  "applicationVersion": "1.3.2",
   "defaultApiBaseUrl": "https://auction-service-stage.qac24svc.dev"
 }

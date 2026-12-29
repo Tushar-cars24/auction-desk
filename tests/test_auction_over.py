@@ -39,6 +39,20 @@ def c2d(ids, page=0, total=None, page_size=10, envelope=None, **extra):
     return {envelope: detail} if envelope else detail
 
 
+def capi_c2d(filtered, other, page=0, total=None, timestamp=777777, envelope="data", clean=False):
+    count = len(filtered) + len(other) if total is None else total
+    detail = {"filtered": {"cars": [car(value) for value in filtered], "total": 3},
+              "other": {"cars": [car(value) for value in other], "total": count - 3},
+              "currentPage": page, "totalPages": (count + catalog.C2D_PAGE_LIMIT - 1) // catalog.C2D_PAGE_LIMIT,
+              "totalCount": count, "sessionTimestamp": timestamp,
+              "metaData": {"leadBanner": "synthetic-banner"}}
+    if clean:
+        for group in ("filtered", "other"):
+            if not detail[group]["cars"]:
+                del detail[group]["cars"]
+    return {"SUCCESS": True, "status": 200, envelope: detail} if envelope else detail
+
+
 class AuctionOverTests(unittest.TestCase):
     def setUp(self):
         self.service = backend.AuctionService()
@@ -320,6 +334,101 @@ class AuctionOverTests(unittest.TestCase):
         for body in ({"unknown": c2d([101])}, ambiguous, bad_cursor, wrong_page, wrong_total, wrong_tab, invalid_tab):
             with self.subTest(body=body), mock.patch.object(self.service, "_send", side_effect=self.reply(body)), self.assertRaises(ValueError):
                 self.service.discover(self.discover(source="c2d"))
+
+    def test_capi_c2d_grouped_flat_response_collects_all_eleven_cars_and_preserves_snapshot(self):
+        def send(req, config):
+            self.sent.append(copy.deepcopy(req))
+            page = req["payload"]["pagination"]["page"]
+            response = capi_c2d([101, 102, 103], list(range(104, 111)), total=11) if page == 0 else capi_c2d([], [111], page=1, total=11, clean=True)
+            return 200, json.dumps(response), None
+        with mock.patch.object(self.service, "_send", side_effect=send):
+            result = self.service.discover(self.discover(source="c2d"))
+        self.assertEqual(result["carIds"], [str(value) for value in range(101, 112)])
+        self.assertEqual(result["sources"], [{"type": "c2d", "count": 11, "pages": 2}])
+        self.assertTrue(result["complete"])
+        self.assertEqual([req["payload"]["pagination"] for req in self.sent], [
+            {"page": 0, "offset": 0, "limit": catalog.C2D_PAGE_LIMIT},
+            {"page": 1, "offset": 0, "limit": catalog.C2D_PAGE_LIMIT}])
+        self.assertEqual(self.sent[1]["payload"]["sessionTimestamp"], 777777)
+        self.assertTrue(all(req["url"] == catalog.C2D_URL for req in self.sent))
+        self.assertEqual(self.service.list_runs(), [])
+
+    def test_capi_c2d_explicit_envelopes_ignore_rails_appointment_ids_and_global_group_totals(self):
+        for envelope in (None, "detail", "data"):
+            body = capi_c2d([101], [], envelope=envelope, clean=True)
+            payload = body if envelope is None else body[envelope]
+            payload["recommendations"] = {"cars": [car(999)]}
+            # DLite can have a negative global other total; it does not describe this page.
+            payload["filtered"]["total"] = 5
+            payload["other"]["total"] = -4
+            with self.subTest(envelope=envelope), mock.patch.object(self.service, "_send", side_effect=self.reply(body)):
+                result = self.service.discover(self.discover(source="c2d"))
+            self.assertEqual(result["carIds"], ["101"])
+            self.assertEqual(result["count"], 1)
+
+    def test_c2d_verified_empty_raw_and_grouped_responses_survive_bff_empty_array_cleanup(self):
+        raw = c2d([]); del raw["cars"]
+        grouped = capi_c2d([], [], clean=True)
+        no_groups = capi_c2d([], [], clean=True)
+        del no_groups["data"]["filtered"]; del no_groups["data"]["other"]
+        for body in (raw, grouped, no_groups):
+            with self.subTest(body=body), mock.patch.object(self.service, "_send", side_effect=self.reply(body)):
+                result = self.service.discover(self.discover(source="c2d"))
+            self.assertEqual(result["carIds"], [])
+            self.assertTrue(result["complete"])
+
+    def test_c2d_uppercase_success_failure_never_unlocks_a_listing(self):
+        for value in (False, None, 1, "true"):
+            body = capi_c2d([101], []); body["SUCCESS"] = value
+            with self.subTest(value=value), mock.patch.object(self.service, "_send", side_effect=self.reply(body)), self.assertRaisesRegex(ValueError, "SUCCESS"):
+                self.service.discover(self.discover(source="c2d"))
+        body = capi_c2d([101], []); body["detail"] = {"SUCCESS": False}
+        with mock.patch.object(self.service, "_send", side_effect=self.reply(body)), self.assertRaisesRegex(ValueError, "SUCCESS"):
+            self.service.discover(self.discover(source="c2d"))
+
+    def test_c2d_mixed_or_multiple_format_candidates_are_rejected(self):
+        mixed = capi_c2d([101], [])["data"]; mixed.update(c2d([101]))
+        split = capi_c2d([101], []); split["detail"] = c2d([202])
+        malformed_candidate = capi_c2d([101], []); malformed_candidate["detail"] = {"cars": []}
+        for body in (mixed, split, malformed_candidate, {"unknown": capi_c2d([101], [])["data"]}):
+            with self.subTest(body=body), mock.patch.object(self.service, "_send", side_effect=self.reply(body)), self.assertRaises(ValueError):
+                self.service.discover(self.discover(source="c2d"))
+
+    def test_c2d_flat_metadata_and_grouped_ids_fail_closed_when_malformed(self):
+        malformed = []
+        for key, value in (("currentPage", 1), ("currentPage", True), ("totalPages", 2), ("totalCount", -1),
+                           ("totalCount", "1"), ("sessionTimestamp", None), ("sessionTimestamp", 0)):
+            body = capi_c2d([101], []); body["data"][key] = value; malformed.append(body)
+        for key in ("currentPage", "totalPages", "totalCount", "sessionTimestamp"):
+            body = capi_c2d([101], []); del body["data"][key]; malformed.append(body)
+        missing_cars = capi_c2d([], [], total=1, clean=True); malformed.append(missing_cars)
+        overfull = capi_c2d([], list(range(101, 112)), total=11); malformed.append(overfull)
+        bad_group = capi_c2d([101], []); bad_group["data"]["filtered"] = []; malformed.append(bad_group)
+        for rows in (None, {}, [{"carInfo": {"appointmentId": 101}}], [car(False)], [car(-1)]):
+            body = capi_c2d([101], []); body["data"]["filtered"]["cars"] = rows; malformed.append(body)
+        raw_missing = c2d([101]); del raw_missing["cars"]; malformed.append(raw_missing)
+        for body in malformed:
+            with self.subTest(body=body), mock.patch.object(self.service, "_send", side_effect=self.reply(body)), self.assertRaises(ValueError):
+                self.service.discover(self.discover(source="c2d"))
+        for page, body in ((0, capi_c2d([101], [], total=11)),
+                           (1, capi_c2d([], [111, 112], page=1, total=11)),
+                           (0, c2d([101], total=11)),
+                           (1, c2d([111, 112], page=1, total=11))):
+            with self.subTest(page=page, rows=body), self.assertRaisesRegex(ValueError, "row counts"):
+                catalog.parse_page(body, "c2d", page)
+        self.assertEqual(self.service.list_runs(), [])
+
+    def test_c2d_later_page_errors_never_return_partial_or_changed_snapshot_ids(self):
+        first = capi_c2d([], list(range(101, 111)), total=11)
+        seconds = [capi_c2d([], [], page=1, total=11, clean=True),
+                   capi_c2d([], [101], page=1, total=11),
+                   capi_c2d([], [111], page=1, total=12),
+                   capi_c2d([], [111], page=1, total=11, timestamp=888888)]
+        for second in seconds:
+            with self.subTest(second=second), mock.patch.object(self.service, "_send", side_effect=[(200, json.dumps(first), None), (200, json.dumps(second), None)]), self.assertRaises(ValueError):
+                self.service.discover(self.discover(source="c2d"))
+            self.assertIsNone(self.service._discovery)
+        self.assertEqual(self.service.list_runs(), [])
 
     def test_limits_and_truncated_json_never_return_ready_list(self):
         for body in (legacy([101], total=10001),):
