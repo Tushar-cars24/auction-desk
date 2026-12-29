@@ -7,14 +7,16 @@
   const browserMode = Boolean(browserApi);
   const connectionStorageKey = browserMode ? "auction-desk.connection.browser.v5" : "auction-desk.connection.v4";
   const copy = (value) => JSON.parse(JSON.stringify(value));
-  const state = { presets: [], defaults: null, settings: null, type: "live", drafts: {}, runs: [], run: null, activeId: null, reviewed: null, poll: null, polling: false, stopped: false, cancelRequested: new Set(), renderedRun: null, renderedRows: 0 };
-  const names = { live: "Live auction", ocb: "OCB auction", c2d: "Touch & Buy (C2D)" };
-  const typeLabels = { live: "LIVE", ocb: "OCB", c2d: "C2D" };
+  const state = { presets: [], defaults: null, settings: null, type: "live", drafts: {}, runs: [], run: null, activeId: null, reviewed: null, poll: null, polling: false, stopped: false, cancelRequested: new Set(), renderedRun: null, renderedRows: 0, view: "run", overSource: "manual", manualOverIds: "", overSnapshot: null, overGeneration: 0, discovering: false };
+  const names = { live: "Live auction", ocb: "OCB auction", c2d: "Touch & Buy (C2D)", over: "Auction over" };
+  const typeLabels = { live: "LIVE", ocb: "OCB", c2d: "C2D", over: "OVER" };
   const workflowLabels = {
+    over_only: "Mark auctions over",
     auction_only: "Only run auction",
     auction_bid: "Run auction and place bid",
     auction_bid_over: "Run auction, place bid and mark over",
   };
+  const overLabels = { manual: "Manual auction over", live: "Live auction over", ocb: "OCB auction over", c2d: "Touch & Buy auction over", all: "All auction over" };
   const bidParameterSpecs = [
     { key: "requestedHb", label: "Requested highest bid", unit: "₹", min: 0 },
     { key: "requestedC24Quote", label: "Requested C24 quote", unit: "₹", min: 0 },
@@ -117,7 +119,7 @@
   function runWorkflow(run) { return run.workflow || run.config?.workflow || "auction_only"; }
   function redactedText(value) {
     let text = String(value ?? "");
-    const credentials = [state.reviewed?.bid, ...Object.values(state.drafts).map((draft) => ({ token: draft.bidToken, deviceId: draft.deviceId })), { token: $("bid-token")?.value, deviceId: $("bid-device-id")?.value }];
+    const credentials = [state.reviewed?.session, state.reviewed?.bid, ...Object.values(state.drafts).map((draft) => ({ token: draft.bidToken, deviceId: draft.deviceId })), { token: $("bid-token")?.value, deviceId: $("bid-device-id")?.value }];
     for (const credential of credentials) {
       for (const raw of [credential?.token, credential?.deviceId]) {
         if (typeof raw !== "string" || !raw.trim()) continue;
@@ -145,12 +147,16 @@
   function clearSessionCredentials() {
     $("bid-token").value = "";
     $("bid-device-id").value = "";
+    $("bid-token").type = "password";
+    $("show-session-token").textContent = "Show";
+    $("show-session-token").setAttribute("aria-pressed", "false");
+    state.manualOverIds = ""; $("over-car-ids").value = "";
     for (const id of ["payload-json", "headers-json", "bid-json"]) $(id).value = "";
     for (const draft of Object.values(state.drafts)) {
-      draft.bidToken = ""; draft.deviceId = "";
       draft.payload = ""; draft.headers = ""; draft.bidPayload = "";
     }
     state.reviewed = null;
+    invalidateOver("", true);
   }
   function idInfo() {
     const tokens = $("car-ids").value.trim().split(/[\s,;]+/).filter(Boolean);
@@ -183,7 +189,7 @@
   }
   function saveDraft() {
     if (!state.presets.length) return;
-    state.drafts[state.type] = { carIds: $("car-ids").value, payload: $("payload-json").value, headers: $("headers-json").value, workflow: currentWorkflow(), stepDelaySeconds: $("step-delay").value, bidToken: $("bid-token").value, deviceId: $("bid-device-id").value, bidPayload: $("bid-json").value };
+    state.drafts[state.type] = { carIds: $("car-ids").value, payload: $("payload-json").value, headers: $("headers-json").value, workflow: currentWorkflow(), stepDelaySeconds: $("step-delay").value, bidPayload: $("bid-json").value };
   }
   function renderParameters() {
     const target = $("parameter-fields");
@@ -228,7 +234,7 @@
     }
   }
   function selectType(type) {
-    if (!state.presets.length || !names[type]) return;
+    if (!state.presets.some((preset) => preset.id === type)) return;
     saveDraft();
     state.type = type;
     const preset = currentPreset();
@@ -240,8 +246,6 @@
     $("headers-json").value = draft?.headers || JSON.stringify(preset.headers, null, 2);
     $("workflow").value = draft?.workflow || "auction_only";
     $("step-delay").value = draft?.stepDelaySeconds ?? state.defaults.stepDelaySeconds ?? 1;
-    $("bid-token").value = draft?.bidToken || "";
-    $("bid-device-id").value = draft?.deviceId || "";
     $("bid-json").value = draft?.bidPayload || JSON.stringify(preset.bidPayload || {}, null, 2);
     for (const card of document.querySelectorAll("[data-type]")) {
       const selected = card.dataset.type === type;
@@ -258,16 +262,19 @@
     notice("form-error", "");
   }
   function setView(view, focus = true) {
-    if (!["run", "history", "settings"].includes(view)) view = "run";
-    for (const name of ["run", "history", "settings"]) $("view-" + name).hidden = name !== view;
+    if (!["run", "over", "history", "settings"].includes(view)) view = "run";
+    state.view = view;
+    $("results-panel").hidden = !["run", "over"].includes(view);
+    for (const name of ["run", "over", "history", "settings"]) $("view-" + name).hidden = name !== view;
     for (const nav of document.querySelectorAll("[data-view]")) {
       const selected = nav.dataset.view === view;
       nav.classList.toggle("active", selected);
       if (selected) nav.setAttribute("aria-current", "page"); else nav.removeAttribute("aria-current");
     }
-    $("breadcrumb-current").textContent = { run: "Run auction", history: "Run history", settings: "Connection settings" }[view];
+    $("breadcrumb-current").textContent = { run: "Run auction", over: "Auction over", history: "Run history", settings: "Connection settings" }[view];
     if (view === "history") refreshHistory().catch((error) => notice("connection-error", error.message));
     if (view === "settings") fillSettings();
+    if (view === "over") updateOver();
     if (focus) { $("main-content").focus({ preventScroll: true }); window.scrollTo({ top: 0, behavior: "instant" }); }
   }
   function fillSettings() {
@@ -285,6 +292,120 @@
     if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) throw new Error("Use HTTPS for the API. HTTP is available only for local testing.");
     return url.origin;
   }
+  function sessionInput() {
+    return { token: $("bid-token").value.trim(), deviceId: $("bid-device-id").value.trim() };
+  }
+  function invalidateReview() {
+    state.reviewed = null;
+    if ($("review-dialog").open && !$("start-run-button").disabled) $("review-dialog").close();
+  }
+  function overFingerprint() {
+    return JSON.stringify([$("over-source").value || "manual", sessionInput(), $("over-timeout").value, state.settings?.bidBaseUrl, browserMode || state.settings?.verifyTls]);
+  }
+  function invalidateOver(message = "", cancel = true) {
+    state.overGeneration++;
+    state.overSnapshot = null;
+    if ($("over-source").value !== "manual") $("over-car-ids").value = "";
+    $("over-source-summary").replaceChildren();
+    if (state.reviewed?.type === "over") invalidateReview();
+    if (cancel && state.discovering && !state.stopped) json("/api/auction-over/discover/cancel", {}).catch(() => {});
+    if (message) notice("over-status", message, "info");
+    updateOver();
+  }
+  function sessionChanged() {
+    invalidateReview();
+    invalidateOver("Session credentials changed. Fetch the listings again.");
+    notice("form-error", "");
+  }
+  function changeOverSource() {
+    if (state.overSource === "manual") state.manualOverIds = $("over-car-ids").value;
+    state.overSource = $("over-source").value || "manual";
+    invalidateOver();
+    $("over-car-ids").value = state.overSource === "manual" ? state.manualOverIds : "";
+    notice("over-status", ""); notice("over-error", "");
+    updateOver();
+  }
+  function updateOver() {
+    const source = $("over-source").value || "manual";
+    const manual = source === "manual";
+    const values = $("over-car-ids").value.trim().split(/[\s,;]+/).filter(Boolean);
+    const count = new Set(values.map((id) => id.replace(/^0+(?=\d)/, ""))).size;
+    $("over-car-ids").readOnly = !manual;
+    $("over-fetch-controls").hidden = manual;
+    $("over-fetch").disabled = state.discovering || state.stopped;
+    $("over-stop-fetch").hidden = !state.discovering;
+    $("over-fetch").textContent = state.discovering ? "Fetching all pages…" : "Fetch auctions";
+    $("over-count").textContent = `${count.toLocaleString()} ${count === 1 ? "car" : "cars"}`;
+    $("over-id-help").textContent = manual ? "Enter one or more car IDs, separated by commas, spaces, or new lines." : "Fetched car IDs are read-only. A complete listing is required before review.";
+    $("over-summary-mode").textContent = overLabels[source] || "Choose an option";
+    $("over-summary-count").textContent = count.toLocaleString();
+    $("over-summary-host").textContent = state.settings?.bidBaseUrl || "Connecting…";
+    const ready = manual ? count > 0 : state.overSnapshot?.key === overFingerprint() && state.overSnapshot.count > 0;
+    $("over-review-button").disabled = state.stopped || state.discovering || !ready;
+  }
+  function optionNumber(id, label, lower, upper) {
+    const raw = $(id).value;
+    if (!raw.trim() || !Number.isFinite(Number(raw)) || Number(raw) < lower || Number(raw) > upper) throw new Error(`${label} must be a number from ${lower} to ${upper} seconds.`);
+    return Number(raw);
+  }
+  function overConfigInput() {
+    const source = $("over-source").value || "manual";
+    if (!Object.hasOwn(overLabels, source)) throw new Error("Choose a valid auction-over option.");
+    if (state.discovering) throw new Error("Wait for listing discovery to finish or stop it before reviewing.");
+    let carIds = $("over-car-ids").value;
+    if (source !== "manual") {
+      const snapshot = state.overSnapshot;
+      if (!snapshot || snapshot.key !== overFingerprint()) throw new Error("Fetch the complete listings for this option and session before reviewing.");
+      if (!snapshot.count) throw new Error("No auctions were found for this option.");
+      carIds = copy(snapshot.carIds);
+    }
+    return {
+      type: "over", workflow: "over_only", overSource: source, carIds,
+      baseUrl: state.settings.bidBaseUrl, delaySeconds: optionNumber("over-delay", "Request delay", 0, 60),
+      timeoutSeconds: optionNumber("over-timeout", "Request timeout", 1, 120),
+      verifyTls: browserMode || state.settings.verifyTls, session: sessionInput(),
+    };
+  }
+  async function discoverOver() {
+    if (state.discovering || state.stopped) return;
+    const source = $("over-source").value || "manual";
+    notice("over-error", "");
+    if (!["live", "ocb", "c2d", "all"].includes(source)) { notice("over-error", "Choose a listing option to fetch auctions.", "error"); return; }
+    try {
+      if (!sessionInput().token.replace(/^Bearer\s*/i, "").trim()) throw new Error("Enter the shared session token beside the app badge before fetching listings.");
+      const timeoutSeconds = optionNumber("over-timeout", "Request timeout", 1, 120);
+      invalidateOver("Fetching every page. No auctions are being marked over.", false);
+      state.discovering = true;
+      const generation = state.overGeneration;
+      const key = overFingerprint();
+      updateOver();
+      try {
+        const response = await json("/api/auction-over/discover", { source, session: sessionInput(), timeoutSeconds, verifyTls: browserMode || state.settings.verifyTls });
+        if (generation !== state.overGeneration || key !== overFingerprint() || state.stopped) return;
+        if (response.complete !== true || response.source !== source || !Array.isArray(response.carIds) || response.count !== response.carIds.length) throw new Error("Listing discovery did not return a complete, confirmed car list. No auctions can be marked over.");
+        const ids = response.carIds;
+        if (ids.some((id) => typeof id !== "string" || !/^[1-9][0-9]*$/.test(id) || !Number.isSafeInteger(Number(id))) || new Set(ids).size !== ids.length) throw new Error("Listing discovery returned invalid or duplicate car IDs. Fetch the listings again.");
+        state.overSnapshot = { key, source, carIds: copy(ids), count: ids.length, fetchedAt: response.fetchedAt };
+        $("over-car-ids").value = ids.join(", ");
+        const summary = $("over-source-summary");
+        summary.replaceChildren();
+        for (const item of response.sources || []) {
+          const row = el("div");
+          row.append(el("dt", "", names[item.type] || "Listing"), el("dd", "", `${Number(item.count).toLocaleString()} cars · ${Number(item.pages).toLocaleString()} pages`));
+          summary.append(row);
+        }
+        const duplicates = Number(response.duplicateCount) || 0;
+        notice("over-status", ids.length ? `Fetched ${ids.length.toLocaleString()} unique cars${duplicates ? `; ${duplicates.toLocaleString()} duplicate IDs removed` : ""}. Review this list before marking auctions over.` : "No auctions were found. No mark-over requests will be sent.", "success");
+      } catch (error) {
+        if (generation === state.overGeneration && !state.stopped) {
+          state.overSnapshot = null;
+          $("over-car-ids").value = "";
+          notice("over-status", "");
+          notice("over-error", error.message, "error");
+        }
+      } finally { state.discovering = false; updateOver(); }
+    } catch (error) { notice("over-error", error.message, "error"); }
+  }
   function configInput() {
     const delay = $("delay").value;
     const timeout = $("timeout").value;
@@ -295,10 +416,10 @@
       if (input.type === "text" && input.required && !input.value.trim()) throw new Error("Complete each required auction parameter.");
     }
     const workflow = currentWorkflow();
-    if (!Object.hasOwn(workflowLabels, workflow)) throw new Error("Choose a valid auction workflow.");
+    if (!["auction_only", "auction_bid", "auction_bid_over"].includes(workflow)) throw new Error("Choose a valid auction workflow.");
     const stepDelay = $("step-delay").value || (workflow === "auction_only" ? "1" : "");
     if (stepDelay.trim() === "" || !Number.isFinite(Number(stepDelay)) || Number(stepDelay) < 0 || Number(stepDelay) > 60) throw new Error("Step delay must be a number from 0 to 60 seconds.");
-    const input = { type: state.type, carIds: $("car-ids").value, baseUrl: currentBaseUrl(), workflow, stepDelaySeconds: Number(stepDelay), delaySeconds: Number(delay), timeoutSeconds: Number(timeout), verifyTls: browserMode || state.settings.verifyTls, payload: readObject($("payload-json").value, "Payload"), headers: readObject($("headers-json").value, "Headers") };
+    const input = { session: sessionInput(), type: state.type, carIds: $("car-ids").value, baseUrl: currentBaseUrl(), workflow, stepDelaySeconds: Number(stepDelay), delaySeconds: Number(delay), timeoutSeconds: Number(timeout), verifyTls: browserMode || state.settings.verifyTls, payload: readObject($("payload-json").value, "Payload"), headers: readObject($("headers-json").value, "Headers") };
     if (workflow !== "auction_only") {
       const payload = readObject($("bid-json").value, "Bid payload");
       if (typeof payload.bidAmount !== "number" || !Number.isFinite(payload.bidAmount) || payload.bidAmount <= 0) throw new Error("Enter a positive bid amount.");
@@ -306,15 +427,20 @@
     }
     return input;
   }
-  async function review(event) {
+  async function review(event, over = false) {
     event.preventDefault();
-    notice("form-error", "");
-    const button = $("review-button");
+    const errorId = over ? "over-error" : "form-error";
+    notice(errorId, "");
+    const button = $(over ? "over-review-button" : "review-button");
     button.disabled = true;
     try {
-      const input = configInput();
+      const input = over ? overConfigInput() : configInput();
+      const sessionKey = JSON.stringify(sessionInput());
+      const generation = state.overGeneration;
       const preview = await json("/api/preview", input);
+      if (sessionKey !== JSON.stringify(sessionInput()) || (over && generation !== state.overGeneration)) throw new Error("The session or auction selection changed. Review the current configuration again.");
       state.reviewed = copy(input);
+      $("review-title").textContent = over ? "Review auction over" : "Review your auction run";
       $("review-intro").textContent = `${preview.name} · ${workflowName(preview.workflow || input.workflow)} · ${preview.count} ${preview.count === 1 ? "car" : "cars"}`;
       $("review-url").textContent = preview.requests[0].url;
       $("preview-car").textContent = `CAR ${preview.carIds[0]}`;
@@ -332,18 +458,19 @@
       $("timestamp-note").hidden = preview.type !== "live";
       const facts = $("review-facts");
       facts.replaceChildren();
-      for (const [label, value] of [["Between cars", seconds(preview.delaySeconds)], ["Between steps", input.workflow === "auction_only" ? "—" : seconds(preview.stepDelaySeconds ?? input.stepDelaySeconds)], ["Timeout", seconds(preview.timeoutSeconds)], ["Certificate check", preview.verifyTls ? "Enabled" : "Disabled"]]) {
+      for (const [label, value] of [["Between cars", seconds(preview.delaySeconds)], ["Between steps", ["auction_only", "over_only"].includes(input.workflow) ? "—" : seconds(preview.stepDelaySeconds ?? input.stepDelaySeconds)], ["Timeout", seconds(preview.timeoutSeconds)], ["Certificate check", preview.verifyTls ? "Enabled" : "Disabled"]]) {
         const group = el("div"); group.append(el("dt", "", label), el("dd", "", value)); facts.append(group);
       }
       const warnings = [];
       if (preview.duplicateCount) warnings.push(`${preview.duplicateCount} duplicate ${preview.duplicateCount === 1 ? "ID was" : "IDs were"} removed. Each car will run once.`);
       if (!preview.verifyTls) warnings.push("Server certificate verification is disabled.");
-      if (input.workflow !== "auction_only" && !input.bid.token) warnings.push("A bid token is needed for a real workflow. You can dry run this plan without one.");
+      if (["auction_bid", "auction_bid_over"].includes(input.workflow) && !input.session.token) warnings.push("A session token is needed for a real bid workflow. You can dry run this plan without one.");
+      if (over) warnings.push("This run marks the reviewed cars over. It does not start auctions or place bids.");
       notice("review-warning", warnings.join(" "));
       notice("review-error", "");
       $("review-dialog").showModal();
-    } catch (error) { notice("form-error", error.message); }
-    finally { button.disabled = state.stopped; }
+    } catch (error) { notice(errorId, error.message); }
+    finally { button.disabled = state.stopped; if (over) updateOver(); }
   }
   function setLaunching(busy) {
     for (const id of ["dry-run-button", "start-run-button", "review-back"]) $(id).disabled = busy;
@@ -362,7 +489,7 @@
       try { await refreshHistory(); }
       catch (error) { notice("connection-error", error.message); }
       $("results-panel").scrollIntoView({ behavior: "smooth", block: "start" });
-      toast(dryRun ? "Dry run started. No API requests will be sent." : "Auction run started.");
+      toast(dryRun ? "Dry run started. No API requests will be sent." : state.reviewed?.type === "over" ? "Auction-over run started." : "Auction run started.");
     } catch (error) { notice("review-error", error.message); }
     finally { setLaunching(false); }
   }
@@ -471,7 +598,7 @@
       title.append(el("span", "history-workflow", workflowName(runWorkflow(run))));
       const mode = el("td"); mode.append(el("span", `status-chip ${run.dryRun ? "simulated" : "neutral"}`, run.dryRun ? "Dry run" : "API run")); row.append(mode, el("td", "", `${run.processed} / ${run.total}`));
       const [kind, label] = runStatus(run); const status = el("td"); status.append(el("span", `status-chip ${kind}`, label)); row.append(status);
-      const action = el("td"); const button = el("button", "button secondary small", "View run"); button.type = "button"; button.addEventListener("click", async () => { try { showRun(await json(`/api/runs/${run.id}`)); setView("run"); $("results-panel").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (error) { notice("connection-error", error.message); } }); action.append(button); row.append(action);
+      const action = el("td"); const button = el("button", "button secondary small", "View run"); button.type = "button"; button.addEventListener("click", async () => { try { showRun(await json(`/api/runs/${run.id}`)); setView(run.type === "over" ? "over" : "run"); $("results-panel").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (error) { notice("connection-error", error.message); } }); action.append(button); row.append(action);
       $("history-body").append(row);
     }
   }
@@ -567,7 +694,7 @@
     finally { event.target.value = ""; }
   }
   async function quitApp() {
-    const active = Boolean(state.activeId);
+    const active = Boolean(state.activeId || state.discovering);
     const confirmation = browserMode
       ? (active ? "End this browser session and stop queued requests? An API request already sent may still complete. Export any results you want to keep first. Session history will be cleared. Reload the page to start again." : "End this browser session? Export any results you want to keep first. Session history will be cleared. Reload the page to start again.")
       : (active ? "Quit Auction Desk and stop queued requests? An API request already sent may still complete. Export any results you want to keep before quitting." : "Quit Auction Desk? Export any results you want to keep first. Session history will be cleared.");
@@ -584,6 +711,7 @@
   }
   function hasRunningBrowserBatch() {
     if (!browserMode || state.stopped) return false;
+    if (state.discovering) return true;
     if (typeof browserApi.hasRunningBatch === "function") return browserApi.hasRunningBatch();
     const active = state.runs.find((run) => run.id === state.activeId) || (state.run?.id === state.activeId ? state.run : null);
     return active?.status === "running" && !active.dryRun;
@@ -618,6 +746,14 @@
     $("payload-json").addEventListener("change", renderParameters);
     $("reset-payload").addEventListener("click", () => { if (!currentPreset()) return; $("payload-json").value = JSON.stringify(currentPreset().payload, null, 2); $("headers-json").value = JSON.stringify(currentPreset().headers, null, 2); renderParameters(); notice("form-error", ""); toast("Auction parameters and headers reset to the supplied defaults."); });
     $("auction-form").addEventListener("submit", review);
+    $("over-form").addEventListener("submit", (event) => review(event, true));
+    $("over-source").addEventListener("change", changeOverSource);
+    $("over-fetch").addEventListener("click", discoverOver);
+    $("over-stop-fetch").addEventListener("click", () => invalidateOver("Listing stopped. No auctions were marked over."));
+    for (const id of ["over-car-ids", "over-delay"]) $(id).addEventListener("input", updateOver);
+    $("over-timeout").addEventListener("input", () => { invalidateOver("Request timeout changed. Fetch the listings again."); updateOver(); });
+    for (const id of ["bid-token", "bid-device-id"]) $(id).addEventListener("input", sessionChanged);
+    $("show-session-token").addEventListener("click", () => { const hidden = $("bid-token").type === "password"; $("bid-token").type = hidden ? "text" : "password"; $("show-session-token").textContent = hidden ? "Hide" : "Show"; $("show-session-token").setAttribute("aria-pressed", String(hidden)); });
     $("dry-run-button").addEventListener("click", () => launch(true));
     $("start-run-button").addEventListener("click", () => launch(false));
     $("review-dialog").addEventListener("cancel", (event) => { if ($("start-run-button").disabled) event.preventDefault(); });
@@ -634,6 +770,7 @@
         $("base-url").value = state.settings.baseUrl;
         $("bid-base-url").value = state.settings.bidBaseUrl;
         if (browserMode) $("verify-tls").checked = true;
+        invalidateOver("Connection changed. Fetch the listings again.");
         updateSummary(); notice("settings-message", browserMode ? "Connection saved for new runs in this browser. Keep this tab open while requests run." : "Connection saved for new runs in this launcher session.", "success");
       } catch (error) { notice("settings-message", error.message, "error"); }
     });
@@ -650,11 +787,13 @@
       $("delay").value = bootstrap.defaults.delaySeconds; $("timeout").value = bootstrap.defaults.timeoutSeconds;
       for (const preset of state.presets) $(`${preset.id}-preset-count`).textContent = preset.carIds.length ? `${preset.carIds.length} cars in supplied list` : "Enter your car IDs";
       // Initialize the first draft directly so a blank editor does not replace its template.
-      state.drafts.live = { carIds: "", payload: JSON.stringify(currentPreset().payload, null, 2), headers: JSON.stringify(currentPreset().headers, null, 2), workflow: "auction_only", stepDelaySeconds: bootstrap.defaults.stepDelaySeconds ?? 1, bidToken: "", deviceId: "", bidPayload: JSON.stringify(currentPreset().bidPayload || {}, null, 2) };
+      state.drafts.live = { carIds: "", payload: JSON.stringify(currentPreset().payload, null, 2), headers: JSON.stringify(currentPreset().headers, null, 2), workflow: "auction_only", stepDelaySeconds: bootstrap.defaults.stepDelaySeconds ?? 1, bidPayload: JSON.stringify(currentPreset().bidPayload || {}, null, 2) };
       $("payload-json").value = state.drafts.live.payload; $("headers-json").value = state.drafts.live.headers;
       $("workflow").value = "auction_only"; $("step-delay").value = state.drafts.live.stepDelaySeconds;
       $("bid-token").value = ""; $("bid-device-id").value = ""; $("bid-json").value = state.drafts.live.bidPayload;
       selectType("live"); fillSettings();
+      $("over-delay").value = bootstrap.defaults.delaySeconds; $("over-timeout").value = bootstrap.defaults.timeoutSeconds;
+      updateOver();
       $("review-button").disabled = false;
       await refreshHistory();
       if (state.runs.length) showRun(state.runs.find((run) => run.status === "running") || state.runs[0]);

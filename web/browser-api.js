@@ -5,6 +5,13 @@
 (() => {
   const MAX_CARS = 1000;
   const MAX_RESPONSE_BYTES = 256 * 1024;
+  const MAX_OVER_CARS = 10000;
+  const MAX_LISTING_BYTES = 2 * 1024 * 1024;
+  const MAX_LISTING_PAGES = 1000;
+  const OVER_SOURCES = ["manual", "live", "ocb", "c2d", "all"];
+  const SOURCE_NAMES = { live: "Live", ocb: "OCB", c2d: "Touch & Buy" };
+  const CATALOG_URL = "https://catalog-service-stage.qac24svc.dev/v2/catalog";
+  const C2D_LISTING_URL = "https://dealer-api-gateway-stage.qac24svc.dev/c24-bff/api/v1/listing?ignoreEmptyDetail=true";
   const MAX_RETAINED_RUNS = 50;
   const encoder = new TextEncoder();
   const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
@@ -13,6 +20,7 @@
   const option = (data, key, fallback) => own(data, key) ? data[key] : fallback;
   const now = () => new Date().toISOString();
   const WORKFLOWS = {
+    over_only: { label: "Auction over", steps: ["over"] },
     auction_only: { label: "Auction only", steps: ["auction"] },
     auction_bid: { label: "Auction + bid", steps: ["auction", "bid"] },
     auction_bid_over: { label: "Auction + bid + mark over", steps: ["auction", "bid", "over"] },
@@ -55,11 +63,11 @@
     return value;
   }
 
-  function carIds(raw, type) {
+  function carIds(raw, type, maximum = MAX_CARS) {
     const values = typeof raw === "string" ? raw.trim().split(/[\s,;]+/).filter(Boolean) : raw;
     if (!Array.isArray(values)) throw new ApiError("Car IDs must be a list or comma, space, or line separated text.");
     if (!values.length) throw new ApiError("Enter at least one car ID.");
-    if (values.length > MAX_CARS) throw new ApiError(`A batch can contain at most ${MAX_CARS} car IDs.`);
+    if (values.length > maximum) throw new ApiError(`A batch can contain at most ${maximum} car IDs.`);
     const ids = [];
     const seen = new Set();
     for (const value of values) {
@@ -191,6 +199,116 @@
     return value.trim();
   }
 
+  function credential(value, label, bearer = false) {
+    let result = sessionText(value, label);
+    if (bearer) result = result.replace(/^Bearer(?: +|$)/i, "").trim();
+    if (bearer && result && /[^\x21-\x7e]/.test(result)) throw new ApiError(`${label} must be a single ASCII token with an optional Bearer prefix.`);
+    if (result.length > 16384) throw new ApiError(`${label} is too long (maximum 16384 characters).`);
+    return result;
+  }
+
+  function sharedSession(data) {
+    if (!own(data, "session")) return {};
+    if (!record(data.session)) throw new ApiError("Session credentials must be a JSON object.");
+    const result = {};
+    if (own(data.session, "token")) result.token = credential(data.session.token, "Session token", true);
+    if (own(data.session, "deviceId")) result.deviceId = credential(data.session.deviceId, "Session device ID");
+    return result;
+  }
+
+  function sessionHeaders(original, session = {}) {
+    const result = { ...original };
+    if (own(session, "token")) {
+      for (const key of Object.keys(result)) if (key.toLowerCase() === "authorization") delete result[key];
+      if (session.token) result.Authorization = `Bearer ${session.token}`;
+    }
+    if (own(session, "deviceId")) {
+      for (const key of Object.keys(result)) if (key.toLowerCase() === "x-device-id") delete result[key];
+      if (session.deviceId) result["X-Device-Id"] = session.deviceId;
+    }
+    return result;
+  }
+
+  function listingHeaders(session) {
+    return sessionHeaders({ Accept: "application/json, text/plain, */*", "Content-Type": "application/json", utm_source: "android", versionCode: "472", deviceTimeZone: "Asia/Calcutta", startTime: new Date().toString().split(" (")[0] }, session);
+  }
+
+  function listingSort() {
+    return [{ key: "sort", subItems: [{ key: "1", order: "desc", subTitle: "Cars24 Recommended", title: "Cars24Recommended", label: "Default", default: true }], title: "Sort by", type: "sort" }];
+  }
+
+  function listingRequest(source, state, session) {
+    if (source === "c2d") {
+      return { url: C2D_LISTING_URL, headers: listingHeaders(session), payload: {
+        filters: listingSort(), sessionTimestamp: state.timestamp,
+        pagination: { page: state.page, offset: 0, limit: 10 }, query: "", type: "text_search",
+        visibleAppointmentIds: [], tabName: "C2D", searchFilter: [], dynamicFiltersV2: [], dynamicFilters: [], utm_source: "android",
+      } };
+    }
+    const body = { isReload: true, page: state.page, token: session.token, filters: listingSort(), ocb_toggle: false,
+      served_time_stamp: state.timestamp, searchFilter: [], dynamicFiltersV2: [], utm_source: "android", tab_name: source === "live" ? "bidding" : "ocb" };
+    if (source === "live") Object.assign(body, { isFirstLaunch: true, source: "live view", visibleAppointmentIds: [], auction_id_offset: state.offset, requestType: "normal" });
+    else Object.assign(body, { search_text: "", type: "full", earlyAccess: false });
+    return { url: CATALOG_URL, headers: listingHeaders(session), payload: body };
+  }
+
+  function listingInteger(value, name, lower = 0) {
+    if (!Number.isSafeInteger(value) || value < lower) throw new ApiError(`Listing response has invalid ${name}; no partial list is available.`);
+    return value;
+  }
+
+  function listingFailure(body) {
+    if (!record(body)) throw new ApiError("Unsupported listing response; no partial list is available.");
+    const empty = (value) => value == null || value === false || value === 0 || value === "" || (Array.isArray(value) && value.length === 0) || (record(value) && Object.keys(value).length === 0);
+    for (const item of [body, record(body.detail) ? body.detail : {}, record(body.data) ? body.data : {}]) {
+      if (item.success === false || item.isSuccess === false || !empty(item.error) || !empty(item.errors)
+          || (typeof item.status === "number" && item.status >= 400)
+          || (typeof item.status === "string" && ["error", "failed", "failure"].includes(item.status.toLowerCase()))) throw new ApiError("The listing API reported a failure; no partial list is available.");
+      if (item.isListingRestricted === true) throw new ApiError("The listing is restricted and cannot enumerate every auction.");
+    }
+  }
+
+  function listingPage(source, body, state) {
+    listingFailure(body);
+    let rows, total, pageSize, timestamp, offset = "";
+    if (source === "c2d") {
+      const candidates = [body, body.detail, body.data].filter((item) => record(item) && Array.isArray(item.cars) && record(item.pagination));
+      if (candidates.length !== 1) throw new ApiError("Unsupported Touch & Buy listing response. Expected cars and pagination in one root, detail, or data object; no partial list is available.");
+      const detail = candidates[0], paging = detail.pagination;
+      if (detail.tabName != null && (typeof detail.tabName !== "string" || detail.tabName.toLowerCase() !== "c2d")) throw new ApiError("Touch & Buy listing returned a different tab; no partial list is available.");
+      if (detail.isListingRestricted === true) throw new ApiError("The listing is restricted and cannot enumerate every auction.");
+      if (paging.nextCursor != null && paging.nextCursor !== "") throw new ApiError("Touch & Buy cursor pagination is unsupported; no partial list is available.");
+      const current = listingInteger(paging.currentPage, "currentPage");
+      if (current !== state.page) throw new ApiError("Touch & Buy listing returned an unexpected page; no partial list is available.");
+      total = listingInteger(paging.totalCount, "totalCount");
+      pageSize = listingInteger(paging.pageSize, "pageSize", 1);
+      const totalPages = listingInteger(paging.totalPages, "totalPages");
+      if (totalPages !== Math.ceil(total / pageSize) || (total > 0 && current >= totalPages)) throw new ApiError("Touch & Buy pagination totals are inconsistent; no partial list is available.");
+      timestamp = listingInteger(detail.sessionTimestamp, "sessionTimestamp");
+      rows = detail.cars;
+    } else {
+      const detail = body.detail;
+      if (body.status !== 200 || !record(detail)) throw new ApiError(`Unsupported ${SOURCE_NAMES[source]} listing response; no partial list is available.`);
+      const groups = [detail.filtered, detail.other].filter((group) => group != null);
+      if (!groups.length || groups.some((group) => !record(group) || !Array.isArray(group.cars))) throw new ApiError(`Unsupported ${SOURCE_NAMES[source]} listing car groups; no partial list is available.`);
+      if (detail.isListingRestricted === true) throw new ApiError("The listing is restricted and cannot enumerate every auction.");
+      rows = groups.flatMap((group) => group.cars);
+      total = listingInteger(detail.total, "total");
+      pageSize = listingInteger(detail.page_size, "page_size", 1);
+      timestamp = listingInteger(detail.servedTimestamp, "servedTimestamp");
+      if (detail.isLastPage != null && typeof detail.isLastPage !== "boolean") throw new ApiError("Listing isLastPage must be boolean; no partial list is available.");
+      if (detail.auctionIdOffset != null && typeof detail.auctionIdOffset !== "string" && typeof detail.auctionIdOffset !== "number") throw new ApiError("Listing auctionIdOffset is invalid; no partial list is available.");
+      offset = detail.auctionIdOffset == null ? "" : String(detail.auctionIdOffset);
+    }
+    if (rows.length > pageSize) throw new ApiError("Listing contains more rows than its page size; no partial list is available.");
+    if (total > MAX_OVER_CARS) throw new ApiError(`Listing exceeds the ${MAX_OVER_CARS} car limit; no partial list is available.`);
+    const ids = rows.map((item) => {
+      if (!record(item) || !record(item.carInfo)) throw new ApiError("Listing carInfo is missing; no partial list is available.");
+      return carIds([item.carInfo.carId], "over").ids[0];
+    });
+    return { ids, total, pageSize, timestamp, offset };
+  }
+
   function positiveId(value) {
     return typeof value === "number" ? Number.isInteger(value) && value > 0
       : typeof value === "string" && /^[0-9]+$/.test(value) && /[1-9]/.test(value);
@@ -257,6 +375,7 @@
       this._runSecrets = new Map();
       this._closed = false;
       this._activeRequests = 0;
+      this._discovery = null;
       this._ready = options.bootstrap ? Promise.resolve(clone(options.bootstrap)) : this._loadBootstrap(options.bootstrapUrl);
       // Loading begins before app.js runs. Keep a failed load available to handle()
       // without creating an unhandled promise rejection between script loads.
@@ -277,20 +396,24 @@
       data.defaults.verifyTls = true;
       data.defaults.workflow = "auction_only";
       data.defaults.stepDelaySeconds = data.defaults.stepDelaySeconds ?? 1;
-      data.runtime = { ...data.runtime, mode: "browser", version: data.runtime?.version || "1.2.0" };
+      data.runtime = { ...data.runtime, mode: "browser", version: data.runtime?.version || "1.3.0" };
       return data;
     }
 
     async _prepare(data) {
       if (!record(data)) throw new ApiError("Request body must be a JSON object.");
       const bootstrap = await this.bootstrap();
-      const preset = bootstrap.presets.find((item) => item.id === data.type);
+      const over = data.type === "over";
+      const preset = over ? { id: "over", name: "Auction over", endpoint: "/v1/auction/trigger/over", baseUrl: bootstrap.defaults.baseUrl, headers: { "Content-Type": "application/json" }, payload: { carId: null } } : bootstrap.presets.find((item) => item.id === data.type);
       if (!preset) throw new ApiError("Choose Live, OCB, or Touch & Buy (C2D).");
-      const workflow = option(data, "workflow", "auction_only");
-      if (typeof workflow !== "string" || !own(WORKFLOWS, workflow)) throw new ApiError("Choose a supported auction workflow.");
+      const workflow = option(data, "workflow", over ? "over_only" : "auction_only");
+      if (typeof workflow !== "string" || !own(WORKFLOWS, workflow) || (over !== (workflow === "over_only"))) throw new ApiError("Choose a supported auction workflow.");
+      const overSource = option(data, "overSource", "manual");
+      if (over && !OVER_SOURCES.includes(overSource)) throw new ApiError("Choose manual, Live, OCB, Touch & Buy, or all auction over.");
+      const shared = sharedSession(data);
       // Live starts accept string IDs, but every chained workflow later sends a
       // numeric bid/over ID. Reject imprecise IDs before even starting Live.
-      const { ids, duplicates } = carIds(option(data, "carIds", ""), workflow === "auction_only" ? data.type : "chain");
+      const { ids, duplicates } = carIds(option(data, "carIds", ""), workflow === "auction_only" ? data.type : "chain", over ? MAX_OVER_CARS : MAX_CARS);
       if (option(data, "verifyTls", true) !== true) throw new ApiError("Browsers always verify server certificates. Use the desktop app if your staging environment needs a certificate bypass.");
       const config = {
         type: preset.id, name: preset.name, endpoint: preset.endpoint,
@@ -302,15 +425,17 @@
         timeoutSeconds: number(option(data, "timeoutSeconds", 30), "Timeout", 1, 120),
         verifyTls: true,
         headers: headers(option(data, "headers", preset.headers)),
-        payload: payload(option(data, "payload", preset.payload), preset.payload),
+        payload: over ? { carId: null } : payload(option(data, "payload", preset.payload), preset.payload),
+        session: shared,
+        ...(over ? { overSource } : {}),
       };
-      if (workflow !== "auction_only") {
+      if (workflow !== "auction_only" && workflow !== "over_only") {
         const bid = option(data, "bid", {});
         if (!record(bid)) throw new ApiError("Bid settings must be a JSON object.");
-        const token = sessionText(option(bid, "token", ""), "Bid token").replace(/^Bearer(?: +|$)/i, "").trim();
+        const token = credential(own(shared, "token") ? shared.token : option(bid, "token", ""), "Bid token", true);
         if (token && /[^\x21-\x7e]/.test(token)) throw new ApiError("Bid token must be a single ASCII token with an optional Bearer prefix.");
         if (token.length > 16384) throw new ApiError("Bid token is too long (maximum 16384 characters).");
-        const deviceId = sessionText(option(bid, "deviceId", ""), "Bid device ID");
+        const deviceId = credential(own(shared, "deviceId") ? shared.deviceId : option(bid, "deviceId", ""), "Bid device ID");
         if (deviceId.length > 16384) throw new ApiError("Bid device ID is too long (maximum 16384 characters).");
         const template = preset.bidPayload || BID_TEMPLATE;
         const bidPayload = payload(option(bid, "payload", template), template);
@@ -324,7 +449,7 @@
     _stepFor(config, id, step) {
       if (step === "auction") {
         const item = requestFor(config, id);
-        return { step, label: STEP_LABELS[step], url: item.url, headers: item.headers, payload: item.payload };
+        return { step, label: STEP_LABELS[step], url: item.url, headers: sessionHeaders(item.headers, config.session), payload: item.payload };
       }
       if (step === "bid") {
         const bidHeaders = {
@@ -335,7 +460,85 @@
         if (config.bid.deviceId) bidHeaders["X-Device-Id"] = config.bid.deviceId;
         return { step, label: STEP_LABELS[step], url: config.baseUrl + "/v1/bid", headers: bidHeaders, payload: { ...clone(config.bid.payload), carId: Number(id), tokenNo: config.bid.token } };
       }
-      return { step, label: STEP_LABELS[step], url: config.baseUrl + "/v1/auction/trigger/over", headers: { "Content-Type": "application/json" }, payload: { carId: Number(id) } };
+      return { step, label: STEP_LABELS[step], url: config.baseUrl + "/v1/auction/trigger/over", headers: sessionHeaders({ "Content-Type": "application/json" }, config.session), payload: { carId: Number(id) } };
+    }
+
+    cancelDiscovery() {
+      if (this._discovery) {
+        this._discovery.cancelled = true;
+        this._discovery.controller?.abort();
+      }
+      return { cancelled: true };
+    }
+
+    async _listingFetch(item, config, cancellation) {
+      if (cancellation.cancelled || this._closed) throw new ApiError("Listing discovery cancelled; no partial list is available.", 409);
+      const controller = new AbortController();
+      cancellation.controller = controller;
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; controller.abort(); }, config.timeoutSeconds * 1000);
+      this._activeRequests++;
+      try {
+        const response = await this._fetch(item.url, { method: "POST", headers: item.headers, body: JSON.stringify(item.payload), mode: "cors", credentials: "omit", redirect: "error", signal: controller.signal });
+        if (cancellation.cancelled || this._closed) throw new ApiError("Listing discovery cancelled; no partial list is available.", 409);
+        if (!response.ok) throw new ApiError(`Listing request failed (HTTP ${response.status}); no partial list is available.`);
+        const text = await this._responseText(response, MAX_LISTING_BYTES, true);
+        if (cancellation.cancelled || this._closed) throw new ApiError("Listing discovery cancelled; no partial list is available.", 409);
+        try { return JSON.parse(text); } catch (_) { throw new ApiError("Listing returned unreadable JSON; no partial list is available."); }
+      } catch (error) {
+        if (cancellation.cancelled || this._closed) throw new ApiError("Listing discovery cancelled; no partial list is available.", 409);
+        if (error instanceof ApiError) throw error;
+        throw new ApiError(timedOut ? "Listing request timed out; no partial list is available." : `Listing network, CORS, or certificate error (${error.name || "Error"}: ${error.message || "Request failed"}); no partial list is available.`);
+      } finally { clearTimeout(timer); this._activeRequests--; cancellation.controller = null; }
+    }
+
+    async discover(data) {
+      const secrets = collectSecrets(data);
+      let cancellation = null;
+      try {
+        if (!record(data) || !["live", "ocb", "c2d", "all"].includes(data.source)) throw new ApiError("Choose Live, OCB, Touch & Buy, or all listings.");
+        const session = sharedSession(data);
+        if (!session.token) throw new ApiError("Enter the shared session token before fetching auction listings.");
+        const config = { timeoutSeconds: number(option(data, "timeoutSeconds", 30), "Timeout", 1, 120) };
+        if (option(data, "verifyTls", true) !== true) throw new ApiError("Browsers always verify server certificates.");
+        if (this._closed) throw new ApiError("This browser session has ended. Reload the page to start a new session.", 410);
+        if (this._discovery) throw new ApiError("Another listing discovery is running. Cancel it or wait until it finishes.", 409);
+        if ([...this._runs.values()].some((run) => run.status === "running")) throw new ApiError("Wait for the current auction batch to finish before fetching listings.", 409);
+        cancellation = { cancelled: false, controller: null };
+        this._discovery = cancellation;
+        const sources = [], combined = new Set();
+        let countBeforeDedup = 0;
+        for (const source of data.source === "all" ? ["live", "ocb", "c2d"] : [data.source]) {
+          const state = { page: source === "c2d" ? 0 : 1, timestamp: source === "c2d" ? Math.floor(Date.now() / 1000) : 0, offset: "" };
+          const ids = new Set(), fingerprints = new Set();
+          let total = null, pageSize = null, rowsRead = 0, pages = 0;
+          while (true) {
+            if (pages >= MAX_LISTING_PAGES) throw new ApiError("Listing exceeded the page limit; no partial list is available.");
+            const body = await this._listingFetch(listingRequest(source, state, session), config, cancellation);
+            const page = listingPage(source, body, state);
+            pages++;
+            if (total !== null && page.total !== total) throw new ApiError("Listing totals changed while fetching pages. Fetch again before marking auctions over; no partial list is available.");
+            if (pageSize !== null && page.pageSize !== pageSize) throw new ApiError("Listing page size changed while fetching pages; no partial list is available.");
+            total = page.total; pageSize = page.pageSize;
+            const fingerprint = page.ids.join(",");
+            if (new Set(page.ids).size !== page.ids.length || (page.ids.length && fingerprints.has(fingerprint)) || page.ids.some((id) => ids.has(id))) throw new ApiError("Listing repeated cars across pages; no partial list is available.");
+            fingerprints.add(fingerprint);
+            rowsRead += page.ids.length;
+            if (rowsRead > total || (!page.ids.length && rowsRead < total)) throw new ApiError("Listing ended before its advertised total or returned inconsistent counts; no partial list is available.");
+            for (const id of page.ids) ids.add(id);
+            state.timestamp = page.timestamp; state.offset = page.offset;
+            if (rowsRead === total) break;
+            state.page++;
+          }
+          for (const id of ids) combined.add(id);
+          if (combined.size > MAX_OVER_CARS) throw new ApiError(`Combined listing exceeds the ${MAX_OVER_CARS} car limit; no partial list is available.`);
+          countBeforeDedup += ids.size;
+          sources.push({ type: source, count: ids.size, pages });
+        }
+        if (cancellation.cancelled || this._closed) throw new ApiError("Listing discovery cancelled; no partial list is available.", 409);
+        return { source: data.source, carIds: [...combined], count: combined.size, duplicateCount: countBeforeDedup - combined.size, sources, complete: true, fetchedAt: now() };
+      } catch (error) { throw new ApiError(redact(error.message || "Listing discovery failed.", secrets), error.status || 400); }
+      finally { if (cancellation && this._discovery === cancellation) this._discovery = null; }
     }
 
     async preview(data) {
@@ -364,11 +567,12 @@
       collectSecrets(config, secrets);
       const dryRun = option(data, "dryRun", false);
       if (typeof dryRun !== "boolean") throw new ApiError("dryRun must be true or false.");
-      if (!dryRun && config.workflow !== "auction_only" && !config.bid.token) throw new ApiError("Enter a bid token before starting this workflow. No auction request has been sent.");
-      if (!dryRun && config.type !== "live" && !config.payload.dealer_engine_user.trim()) {
+      if (!dryRun && config.bid && !config.bid.token) throw new ApiError("Enter a bid token before starting this workflow. No auction request has been sent.");
+      if (!dryRun && ["ocb", "c2d"].includes(config.type) && !config.payload.dealer_engine_user.trim()) {
         throw new ApiError("Enter your dealer engine user before sending bid requests.");
       }
       if (this._closed) throw new ApiError("This browser session has ended. Reload the page to start a new session.", 409);
+      if (this._discovery) throw new ApiError("Wait for listing discovery to finish or cancel it before running auctions.", 409);
       if ([...this._runs.values()].some((run) => run.status === "running")) throw new ApiError("Another batch is running. Stop it or wait until it finishes.", 409);
       while (this._runs.size >= MAX_RETAINED_RUNS) {
         const id = this._runs.keys().next().value;
@@ -408,6 +612,7 @@
 
     shutdown() {
       this._closed = true;
+      this.cancelDiscovery();
       for (const cancellation of this._cancellations.values()) {
         cancellation.cancelled = true;
         if (cancellation.wake) cancellation.wake();
@@ -424,10 +629,11 @@
       });
     }
 
-    async _responseText(response) {
+    async _responseText(response, limit = MAX_RESPONSE_BYTES, strict = false) {
       if (!response.body?.getReader) {
         const bytes = encoder.encode(await response.text());
-        return new TextDecoder().decode(bytes.slice(0, MAX_RESPONSE_BYTES)) + (bytes.length > MAX_RESPONSE_BYTES ? "\n[Response truncated at 256 KB]" : "");
+        if (strict && bytes.length > limit) throw new ApiError("Listing response exceeds the 2 MB page limit; no partial list is available.");
+        return new TextDecoder().decode(bytes.slice(0, limit)) + (bytes.length > limit ? "\n[Response truncated at 256 KB]" : "");
       }
       const reader = response.body.getReader();
       const chunks = [];
@@ -437,7 +643,7 @@
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          const room = MAX_RESPONSE_BYTES - count;
+          const room = limit - count;
           if (value.byteLength > room) {
             chunks.push(value.slice(0, room)); count += room; truncated = true;
             void reader.cancel().catch(() => {});
@@ -449,6 +655,7 @@
       const bytes = new Uint8Array(count);
       let offset = 0;
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+      if (strict && truncated) throw new ApiError("Listing response exceeds the 2 MB page limit; no partial list is available.");
       return new TextDecoder().decode(bytes) + (truncated ? "\n[Response truncated at 256 KB]" : "");
     }
 
@@ -561,6 +768,8 @@
           try { data = JSON.parse(options.body); } catch (_) { throw new ApiError("Request contains invalid JSON."); }
           if (!record(data)) throw new ApiError("Request body must be a JSON object.");
           inputSecrets = collectSecrets(data);
+          if (url.pathname === "/api/auction-over/discover") return jsonResponse(await this.discover(data));
+          if (url.pathname === "/api/auction-over/discover/cancel") return jsonResponse(this.cancelDiscovery());
           if (url.pathname === "/api/preview") return jsonResponse(await this.preview(data));
           if (url.pathname === "/api/runs") return jsonResponse(await this.start(data), 201);
           const route = url.pathname.match(/^\/api\/runs\/([^/]+)\/cancel$/);

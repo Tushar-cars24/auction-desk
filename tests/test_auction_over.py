@@ -1,0 +1,320 @@
+"""Auction over uses synthetic credentials and mocked listing/mutation transport."""
+import copy
+import io
+import json
+from pathlib import Path
+import sys
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import backend
+import catalog
+from app import export_csv
+
+TOKEN = "auction-over-synthetic-session-token"
+DEVICE = "auction-over-synthetic-device"
+
+
+def car(value, appointment="999999"):
+    return {"carInfo": {"carId": value, "appointmentId": appointment}}
+
+
+def legacy(ids, total=None, page_size=2, other=False, **extra):
+    detail = {"total": len(ids) if total is None else total, "page_size": page_size,
+              "servedTimestamp": 1234567, "isLastPage": False,
+              "other" if other else "filtered": {"cars": [car(value) for value in ids]}}
+    detail.update(extra)
+    return {"status": 200, "detail": detail}
+
+
+def c2d(ids, page=0, total=None, page_size=10, envelope=None, **extra):
+    count = len(ids) if total is None else total
+    detail = {"cars": [car(value) for value in ids], "tabName": "c2d", "sessionTimestamp": 1234567,
+              "pagination": {"currentPage": page, "pageSize": page_size, "totalCount": count,
+                             "totalPages": (count + page_size - 1) // page_size, "nextCursor": None}}
+    detail.update(extra)
+    return {envelope: detail} if envelope else detail
+
+
+class AuctionOverTests(unittest.TestCase):
+    def setUp(self):
+        self.service = backend.AuctionService()
+        self.sent = []
+
+    def tearDown(self):
+        self.service.shutdown()
+
+    def over(self, **extra):
+        config = {"type": "over", "workflow": "over_only", "carIds": ["101", "202"],
+                  "delaySeconds": 0, "session": {"token": TOKEN, "deviceId": DEVICE}}
+        config.update(extra)
+        return config
+
+    def discover(self, **extra):
+        data = {"source": "live", "session": {"token": TOKEN, "deviceId": DEVICE}}
+        data.update(extra)
+        return data
+
+    def complete(self, run):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            result = self.service.get_run(run["id"])
+            if result["status"] != "running":
+                return result
+            time.sleep(.002)
+        self.fail("Mock run did not finish")
+
+    def reply(self, body=True, status=200):
+        def send(request, config):
+            self.sent.append(copy.deepcopy(request))
+            return status, json.dumps(body), None
+        return send
+
+    def test_manual_preview_and_dry_run_never_call_transport(self):
+        with mock.patch.object(self.service, "_send") as send:
+            preview = self.service.preview(self.over(carIds="00101, 101;202"))
+            run = self.complete(self.service.start(self.over(dryRun=True)))
+        send.assert_not_called()
+        self.assertEqual(preview["carIds"], ["101", "202"])
+        self.assertEqual(preview["duplicateCount"], 1)
+        self.assertEqual(preview["requests"][0]["payload"], {"carId": 101})
+        self.assertEqual(preview["requests"][0]["steps"][0]["step"], "over")
+        self.assertEqual(run["simulated"], 2)
+        self.assertNotIn(TOKEN, json.dumps(preview))
+
+    def test_manual_over_without_token_supported_and_literal_true_required(self):
+        with mock.patch.object(self.service, "_send", side_effect=self.reply(True)):
+            run = self.complete(self.service.start(self.over(session={})))
+        self.assertEqual(run["succeeded"], 2)
+        for sent in self.sent:
+            self.assertEqual(sent["url"], backend.BASE_URL + "/v1/auction/trigger/over")
+            self.assertEqual(list(sent["payload"]), ["carId"])
+            self.assertNotIn("Authorization", sent["headers"])
+
+    def test_false_or_missing_over_ack_fails_but_next_car_continues(self):
+        for body in (False, "true", {}, {"success": True}):
+            with self.subTest(body=body), mock.patch.object(self.service, "_send", side_effect=self.reply(body)):
+                run = self.complete(self.service.start(self.over()))
+            self.assertEqual((run["processed"], run["failed"]), (2, 2))
+            self.assertEqual([r["steps"][0]["status"] for r in run["results"]], ["error", "error"])
+
+    def test_over_session_applied_and_redacted_in_history_preview_and_exports(self):
+        with mock.patch.object(self.service, "_send", side_effect=self.reply(TOKEN)):
+            run = self.complete(self.service.start(self.over()))
+        self.assertEqual(self.sent[0]["headers"]["Authorization"], "Bearer " + TOKEN)
+        self.assertEqual(self.sent[0]["headers"]["X-Device-Id"], DEVICE)
+        public = json.dumps([self.service.preview(self.over()), self.service.list_runs(), self.service.get_run(run["id"])])
+        for secret in (TOKEN, DEVICE):
+            self.assertNotIn(secret, public)
+            self.assertNotIn(secret.encode(), export_csv(run))
+        self.assertIn(b"over_only", export_csv(run))
+        self.assertNotIn(run["id"], self.service._executionConfigs)
+
+    def test_shared_session_wins_for_every_start_bid_and_over_call(self):
+        for kind in ("live", "ocb", "c2d"):
+            requests = []
+            def send(req, config):
+                requests.append(req)
+                body = True if req["url"].endswith("/trigger/over") else {"status": 200, "detail": {"bidSuccess": True}} if req["url"].endswith("/v1/bid") else {"status": 201, "detail": {"success": True, "auctionId": 101}}
+                return 200, json.dumps(body), None
+            data = {"type": kind, "workflow": "auction_bid_over", "carIds": [101], "stepDelaySeconds": 0,
+                    "session": {"token": "Bearer " + TOKEN, "deviceId": DEVICE},
+                    "bid": {"token": "old-token", "deviceId": "old-device"},
+                    "headers": {"authorization": "Bearer old-advanced", "Content-Type": "application/json"}}
+            with mock.patch.object(self.service, "_send", side_effect=send):
+                run = self.complete(self.service.start(data))
+            self.assertEqual(run["succeeded"], 1)
+            self.assertEqual(len(requests), 3)
+            self.assertTrue(all(r["headers"]["Authorization"] == "Bearer " + TOKEN for r in requests))
+            self.assertTrue(all(sum(k.lower() == "authorization" for k in r["headers"]) == 1 for r in requests))
+            self.assertEqual(requests[1]["payload"]["tokenNo"], TOKEN)
+
+    def test_explicit_empty_session_token_clears_advanced_auth_and_legacy_bid(self):
+        data = {"type": "live", "carIds": [101], "session": {"token": ""},
+                "headers": {"Authorization": "Bearer old-advanced"}}
+        preview = self.service.preview(data)
+        self.assertNotIn("Authorization", preview["requests"][0]["headers"])
+        data.update(workflow="auction_bid", bid={"token": "old-token"})
+        with self.assertRaisesRegex(ValueError, "token"):
+            self.service.start(data)
+        self.assertEqual(self.service.list_runs(), [])
+
+    def test_auction_over_rejects_other_workflow_invalid_source_and_invalid_session(self):
+        for extra in ({"workflow": "auction_bid"}, {"overSource": []}, {"session": []}, {"session": {"token": "bad token"}}, {"carIds": [True]}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.service.preview(self.over(**extra))
+
+    def test_over_supports_bulk_above_original_thousand_but_enforces_cap(self):
+        preview = self.service.preview(self.over(carIds=list(range(1, 1002))))
+        self.assertEqual(preview["count"], 1001)
+        with self.assertRaisesRegex(ValueError, "10000"):
+            self.service.preview(self.over(carIds=list(range(1, 10002))))
+
+    def test_listing_source_payloads_match_supplied_shapes_with_runtime_credentials(self):
+        for source in ("live", "ocb", "c2d"):
+            with self.subTest(source=source), mock.patch.object(self.service, "_send", side_effect=self.reply(c2d([101]) if source == "c2d" else legacy([101]))):
+                self.service.discover(self.discover(source=source))
+            sent = self.sent[-1]
+            self.assertEqual(sent["headers"]["Authorization"], "Bearer " + TOKEN)
+            self.assertEqual(sent["headers"]["X-Device-Id"], DEVICE)
+            self.assertEqual(sent["headers"]["versionCode"], "472")
+            if source == "live":
+                self.assertEqual(sent["payload"]["tab_name"], "bidding")
+                self.assertEqual(sent["payload"]["source"], "live view")
+                self.assertEqual(sent["payload"]["token"], TOKEN)
+            elif source == "ocb":
+                self.assertEqual(sent["payload"]["tab_name"], "ocb")
+                self.assertEqual(sent["payload"]["token"], TOKEN)
+            else:
+                self.assertEqual(sent["payload"]["pagination"], {"page": 0, "offset": 0, "limit": 10})
+                self.assertEqual(sent["payload"]["tabName"], "C2D")
+                self.assertNotIn("token", sent["payload"])
+
+    def test_legacy_all_pages_use_totals_not_unreliable_last_page_and_forward_metadata(self):
+        def send(req, config):
+            self.sent.append(copy.deepcopy(req))
+            page = req["payload"]["page"]
+            return 200, json.dumps(legacy([101, 202] if page == 1 else [303], total=3, other=True,
+                                         isLastPage=True, auctionIdOffset="17")), None
+        with mock.patch.object(self.service, "_send", side_effect=send):
+            result = self.service.discover(self.discover())
+        self.assertEqual(result["carIds"], ["101", "202", "303"])
+        self.assertEqual(result["sources"], [{"type": "live", "count": 3, "pages": 2}])
+        self.assertEqual(self.sent[1]["payload"]["served_time_stamp"], 1234567)
+        self.assertEqual(self.sent[1]["payload"]["auction_id_offset"], "17")
+        self.assertNotIn("999999", result["carIds"])
+
+    def test_c2d_explicit_envelopes_and_zero_based_pagination(self):
+        for envelope in (None, "detail", "data"):
+            self.sent.clear()
+            def send(req, config):
+                self.sent.append(copy.deepcopy(req))
+                page = req["payload"]["pagination"]["page"]
+                return 200, json.dumps(c2d([101, 202] if page == 0 else [303], page=page, total=3, page_size=2, envelope=envelope)), None
+            with mock.patch.object(self.service, "_send", side_effect=send):
+                result = self.service.discover(self.discover(source="c2d"))
+            self.assertEqual(result["count"], 3)
+            self.assertEqual(self.sent[1]["payload"]["pagination"]["page"], 1)
+            self.assertEqual(self.sent[1]["payload"]["sessionTimestamp"], 1234567)
+
+    def test_all_sources_union_deduplicates_and_never_calls_over(self):
+        def send(req, config):
+            self.sent.append(req)
+            p = req["payload"]
+            body = c2d([303, 404]) if "tabName" in p else legacy([101, 202] if p["tab_name"] == "bidding" else [202, 303])
+            return 200, json.dumps(body), None
+        with mock.patch.object(self.service, "_send", side_effect=send):
+            result = self.service.discover(self.discover(source="all"))
+        self.assertEqual(result["carIds"], ["101", "202", "303", "404"])
+        self.assertEqual(result["duplicateCount"], 2)
+        self.assertTrue(result["complete"])
+        self.assertEqual(len(self.sent), 3)
+        self.assertTrue(all(not r["url"].endswith("/trigger/over") for r in self.sent))
+        self.assertNotIn(TOKEN, json.dumps(result))
+
+    def test_empty_catalog_succeeds_only_with_verified_zero_total(self):
+        with mock.patch.object(self.service, "_send", side_effect=self.reply(legacy([], total=0))):
+            result = self.service.discover(self.discover())
+        self.assertEqual(result["count"], 0)
+        with mock.patch.object(self.service, "_send", side_effect=self.reply(legacy([], total=2))):
+            with self.assertRaisesRegex(ValueError, "before its total"):
+                self.service.discover(self.discover())
+
+    def test_discovery_requires_session_token_and_valid_source_before_transport(self):
+        with mock.patch.object(self.service, "_send") as send:
+            for extra in ({"session": {}}, {"source": []}, {"source": "manual"}, {"session": {"token": "a\nb"}}):
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    self.service.discover(self.discover(**extra))
+        send.assert_not_called()
+
+    def test_listing_errors_restrictions_and_unsupported_shapes_never_return_partial_ids(self):
+        malformed = [
+            {"status": 200, "detail": {"total": 0, "page_size": 2, "servedTimestamp": 0}},
+            legacy([101], isListingRestricted=True), legacy([101], error="denied"),
+            {"status": "200", "detail": legacy([101])["detail"]},
+            legacy([101], page_size=0), legacy([101], total=-1), legacy([101, 101], total=2),
+            {"status": 200, "detail": {"filtered": {"cars": [{"carInfo": {"appointmentId": 101}}]}, "total": 1, "page_size": 2, "servedTimestamp": 0}},
+        ]
+        with mock.patch.object(self.service, "_send") as send:
+            for body in malformed:
+                send.return_value = (200, json.dumps(body), None)
+                with self.subTest(body=body), self.assertRaises(ValueError):
+                    self.service.discover(self.discover())
+        with mock.patch.object(self.service, "_send", return_value=(403, TOKEN, "echo " + TOKEN)):
+            with self.assertRaises(ValueError) as exc:
+                self.service.discover(self.discover())
+        self.assertNotIn(TOKEN, str(exc.exception))
+        self.assertIsNone(self.service._discovery)
+
+    def test_incomplete_changed_duplicate_and_overfull_pages_are_rejected(self):
+        second_pages = [legacy([], total=3), legacy([303], total=4), legacy([202], total=3), legacy([303, 404], total=3), legacy([303], total=3, page_size=3)]
+        for second in second_pages:
+            with self.subTest(second=second), mock.patch.object(self.service, "_send", side_effect=[(200, json.dumps(legacy([101, 202], total=3)), None), (200, json.dumps(second), None)]):
+                with self.assertRaises(ValueError):
+                    self.service.discover(self.discover())
+
+    def test_c2d_unsupported_wrappers_cursors_and_pagination_fail_closed(self):
+        ambiguous = c2d([101]); ambiguous["detail"] = copy.deepcopy(ambiguous)
+        bad_cursor = c2d([101]); bad_cursor["pagination"]["nextCursor"] = "opaque"
+        wrong_page = c2d([101], page=1)
+        wrong_total = c2d([101]); wrong_total["pagination"]["totalPages"] = 99
+        wrong_tab = c2d([101], tabName="ocb")
+        invalid_tab = c2d([101], tabName=123)
+        for body in ({"unknown": c2d([101])}, ambiguous, bad_cursor, wrong_page, wrong_total, wrong_tab, invalid_tab):
+            with self.subTest(body=body), mock.patch.object(self.service, "_send", side_effect=self.reply(body)), self.assertRaises(ValueError):
+                self.service.discover(self.discover(source="c2d"))
+
+    def test_limits_and_truncated_json_never_return_ready_list(self):
+        for body in (legacy([101], total=10001),):
+            with mock.patch.object(self.service, "_send", side_effect=self.reply(body)), self.assertRaisesRegex(ValueError, "10000"):
+                self.service.discover(self.discover())
+        with mock.patch.object(self.service, "_send", return_value=(200, '{"status":200', None)), self.assertRaisesRegex(ValueError, "valid JSON"):
+            self.service.discover(self.discover())
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            self.service._response_text(io.BytesIO(b"x" * 30), limit=20, strict=True)
+        with mock.patch.object(catalog, "MAX_DISCOVERY_PAGES", 1), mock.patch.object(self.service, "_send", side_effect=self.reply(legacy([101, 202], total=3))):
+            with self.assertRaisesRegex(ValueError, "page limit"):
+                self.service.discover(self.discover())
+
+    def test_cancel_discovery_and_session_shutdown_reject_partial_result_and_concurrent_mutation(self):
+        for close in (False, True):
+            if close:
+                self.service = backend.AuctionService()
+            entered, release = threading.Event(), threading.Event()
+            failures = []
+            def send(req, config):
+                entered.set(); release.wait(2)
+                return 200, json.dumps(legacy([101, 202], total=3)), None
+            def discover():
+                try: self.service.discover(self.discover())
+                except Exception as exc: failures.append(exc)
+            with mock.patch.object(self.service, "_send", side_effect=send):
+                thread = threading.Thread(target=discover); thread.start(); self.assertTrue(entered.wait(1))
+                with self.assertRaisesRegex(RuntimeError, "discovery"):
+                    self.service.start(self.over(dryRun=True))
+                with self.assertRaisesRegex(RuntimeError, "discovery"):
+                    self.service.discover(self.discover())
+                self.service.shutdown() if close else self.service.cancel_discovery()
+                release.set(); thread.join(2)
+            self.assertEqual(len(failures), 1)
+            self.assertIn("stopped", str(failures[0]))
+            self.assertIsNone(self.service._discovery)
+
+    def test_running_batch_prevents_discovery(self):
+        entered, release = threading.Event(), threading.Event()
+        def send(req, config):
+            entered.set(); release.wait(2)
+            return 200, "true", None
+        with mock.patch.object(self.service, "_send", side_effect=send):
+            run = self.service.start(self.over())
+            self.assertTrue(entered.wait(1))
+            with self.assertRaisesRegex(RuntimeError, "batch is running"):
+                self.service.discover(self.discover())
+            release.set(); self.complete(run)
+
+
+if __name__ == "__main__":
+    unittest.main()

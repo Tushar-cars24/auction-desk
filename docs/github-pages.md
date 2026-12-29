@@ -14,7 +14,7 @@ succeeded. Public HTTPS checks returned HTTP 200 for the dashboard and all
 required static assets, which matched the tested build. This verifies the
 published interface; a successful auction POST remains unverified.
 
-## Version 1.2.0 bid route update
+## Version 1.3.0 and request routes
 
 All three auction types default to `https://auction-service-stage.qac24svc.dev`.
 OCB and Touch & Buy now use `/v1/requestBid`. Live keeps its existing
@@ -28,7 +28,7 @@ OCB and Touch & Buy now use `/v1/requestBid`. Live keeps its existing
 
 After the updated deployment succeeds, finish any active queue and export its
 results before hard reloading the dashboard. Use Command+Shift+R on Mac or
-Ctrl+Shift+R on Windows, check for **v1.2.0** in the sidebar, and inspect the full
+Ctrl+Shift+R on Windows, check for **v1.3.0** in the sidebar, and inspect the full
 URL in Review requests. Saved `auction-api-stage.qac24svc.dev` defaults migrate
 to the service host. Custom origins remain available in Connection settings.
 Existing desktop installations need a newly built package to update their
@@ -77,7 +77,7 @@ Choose Live, OCB, or Touch & Buy, enter car IDs, and review the configuration.
 Public browser defaults contain no operational car lists. For OCB and Touch &
 Buy, enter the appropriate operator identity before sending a real request.
 Review the exact URL, headers, and payload, then choose **Dry run** or **Run
-auction**. A dry run makes no auction API calls.
+workflow**. A dry run makes no auction API calls.
 
 Keep the tab open while a queue is active. Closing or reloading it can stop later
 requests and lose the queue's progress and history. Browser timers can also slow
@@ -155,3 +155,17 @@ sequence runs in the current tab, one car at a time. See
 [the workflow guide](workflows.md) for request contracts, session-only bid
 credentials, strict success acknowledgement checks, cancellation, and exports.
 The publishing workflow never receives the operator's runtime token.
+
+## Auction over and shared credentials
+
+The Auction over section supports manual IDs and the Live, OCB, Touch & Buy, and
+combined dealer listings. A single password field beside the app badge supplies
+the runtime access token across all API requests. The token is never added to
+GitHub, bootstrap data, local storage, or exported runs. Fetching listings is
+separate from reviewing and running mark-over requests.
+
+Read-only CORS OPTIONS checks on both listing endpoints returned HTTP 204 for
+the Pages origin and the requested authentication and device headers. This
+checks preflight permission, not authenticated listing completeness or a
+successful auction mutation. See [Auction over](auction-over.md) for pagination
+and response-validation behavior.

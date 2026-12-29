@@ -96,7 +96,7 @@ def extract_runtime(runtime_zip: Path, target: Path) -> None:
 
 
 def build(runtime_zip: Path | None, output: Path) -> dict:
-    for required in ("app.py", "backend.py", "presets.json", "web/index.html", "START-HERE.txt"):
+    for required in ("app.py", "backend.py", "catalog.py", "presets.json", "web/index.html", "START-HERE.txt"):
         if not (ROOT / required).is_file():
             raise ValueError(f"Missing application file: {required}")
     runtime_zip = verified_runtime(runtime_zip)
@@ -109,7 +109,7 @@ def build(runtime_zip: Path | None, output: Path) -> dict:
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
     extract_runtime(runtime_zip, stage / "runtime")
-    for filename in ("app.py", "backend.py", "presets.json"):
+    for filename in ("app.py", "backend.py", "catalog.py", "presets.json"):
         shutil.copy2(ROOT / filename, stage / filename)
     shutil.copy2(certifi.where(), stage / "cacert.pem")
     # Certifi wheels retain their license in the dist-info directory. Preserve

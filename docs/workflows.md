@@ -2,7 +2,8 @@
 
 Each auction type offers **Only run auction**, **Run auction and place bid**, and
 **Run auction, place bid and mark over**. The default is auction only. Settings
-and credentials are held in memory separately for each selected auction type.
+are held in memory separately for each selected auction type. Credentials come
+from the shared **Session token** and optional **Device ID** beside the app badge.
 
 All requests for a car finish before the next car begins. The configured delay
 between steps is separate from the delay between cars. Neither engine retries a
@@ -29,13 +30,14 @@ and label. The dashboard does not invent a Live/OCB/C2D string discriminator.
 Operators can edit bid flags in **Advanced bid payload**.
 
 For a bid, the same normalized session token is sent as `Authorization: Bearer
-<token>` and as the body `tokenNo`. **Bid token** accepts a token with or without
+<token>` and as the body `tokenNo`. **Session token** accepts a token with or without
 the Bearer prefix. **Device ID** is optional and uses the exact `X-Device-Id`
 header. The client also sends the supplied Accept and JSON content types,
 `utm_source: android`, `versionCode: 472`, `deviceTimeZone: Asia/Calcutta`, and a
 fresh `startTime`. Browser-managed User-Agent headers and copied trace IDs are
-not sent as application overrides. The mark-over request uses its own JSON
-headers and does not automatically reuse the bid Authorization header.
+not sent as application overrides. The shared token is also applied to auction
+start and mark-over Authorization headers when supplied. Existing advanced
+Authorization headers are replaced by the shared token for that session.
 
 ## Success acknowledgements
 
@@ -67,7 +69,7 @@ response is recorded rather than assumed successful.
 ## Credentials, review, and history
 
 The public source and generated assets contain no operator token or device ID.
-Enter a current token in the running dashboard. Real bid workflows validate it
+Enter a current token once in **Session token**. It is shared across the dashboard. Real bid workflows validate it
 before sending the first auction request; dry runs may omit it. The token is not
 verified locally against the service or refreshed through an invented auth API.
 
@@ -80,7 +82,8 @@ be discarded.
 
 Review freezes the selected steps, amounts, and credentials for that run. Editing
 the form after reviewing does not modify an already reviewed or running batch.
-Create a fresh review to use different values. Chained CSV exports add Workflow
+Create a fresh review to use different values. Changing shared credentials also
+invalidates a fetched Auction over list and any pending review. Chained CSV exports add Workflow
 and Step columns and contain one row per step, including skipped stages.
 Auction-only CSV retains its existing columns. Spreadsheet-formula escaping is
 applied to response text in both cases.

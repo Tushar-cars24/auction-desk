@@ -198,6 +198,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send(200, self.server.service.preview(data))
             elif path == "/api/runs":
                 self._send(201, self.server.service.start(data))
+            elif path == "/api/auction-over/discover":
+                self._send(200, self.server.service.discover(data))
+            elif path == "/api/auction-over/discover/cancel":
+                self._send(200, self.server.service.cancel_discovery())
             elif path.startswith("/api/runs/") and path.endswith("/cancel") and len(path.strip("/").split("/")) == 4:
                 self._send(200, self.server.service.cancel(path.strip("/").split("/")[2]))
             elif path == "/api/shutdown":

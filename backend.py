@@ -20,12 +20,15 @@ from urllib import error, request
 from urllib.parse import urlsplit, urlunsplit
 import uuid
 
+import catalog
+
 
 BASE_URL = "https://auction-service-stage.qac24svc.dev"
 BID_BASE_URL = BASE_URL
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 USER_AGENT = f"AuctionDesk/{APP_VERSION}"
 WORKFLOWS = {
+    "over_only": ("Auction over", ("over",)),
     "auction_only": ("Auction only", ("auction",)),
     "auction_bid": ("Auction + bid", ("auction", "bid")),
     "auction_bid_over": ("Auction + bid + trigger over", ("auction", "bid", "over")),
@@ -33,6 +36,7 @@ WORKFLOWS = {
 STEP_LABELS = {"auction": "Auction", "bid": "Place bid", "over": "Trigger auction over"}
 REDACTED = "[REDACTED]"
 MAX_CARS = 1000
+MAX_OVER_CARS = 10000
 MAX_RESPONSE_BYTES = 256 * 1024
 MAX_RETAINED_RUNS = 50
 FORBIDDEN_HEADERS = {
@@ -120,6 +124,7 @@ class AuctionService:
         self._runSecrets = {}
         self._lock = threading.RLock()
         self._closed = False
+        self._discovery = None
 
     def bootstrap(self):
         return {
@@ -144,7 +149,7 @@ class AuctionService:
         return value
 
     @staticmethod
-    def _car_ids(raw):
+    def _car_ids(raw, limit=MAX_CARS):
         if isinstance(raw, str):
             values = [value for value in re.split(r"[\s,;]+", raw.strip()) if value]
         elif isinstance(raw, list):
@@ -153,8 +158,8 @@ class AuctionService:
             raise ValueError("Car IDs must be a list or comma, space, or line separated text.")
         if not values:
             raise ValueError("Enter at least one car ID.")
-        if len(values) > MAX_CARS:
-            raise ValueError(f"A batch can contain at most {MAX_CARS} car IDs.")
+        if len(values) > limit:
+            raise ValueError(f"A batch can contain at most {limit} car IDs.")
         unique = []
         seen = set()
         for value in values:
@@ -265,7 +270,7 @@ class AuctionService:
         return {
             "carId": car_id,
             "url": config["baseUrl"] + config["endpoint"],
-            "headers": copy.deepcopy(config["headers"]),
+            "headers": AuctionService._shared_headers(config["headers"], config),
             "payload": payload,
         }
 
@@ -290,9 +295,60 @@ class AuctionService:
             raise ValueError("Enter the bid bearer token before starting this workflow.")
         return value
 
+    @staticmethod
+    def _session(data):
+        session = data.get("session", {})
+        if not isinstance(session, dict):
+            raise ValueError("Session settings must be a JSON object.")
+        result = {}
+        for key, name, bearer in (("token", "Session token", True), ("deviceId", "Session device ID", False)):
+            if key in session:
+                result[key] = AuctionService._credential(session[key], name, bearer=bearer)
+        return result
+
+    @staticmethod
+    def _shared_headers(headers, config):
+        headers = copy.deepcopy(headers)
+        session = config.get("session", {})
+        if "token" in session:
+            headers = {key: value for key, value in headers.items() if key.lower() != "authorization"}
+            if session["token"]:
+                headers["Authorization"] = "Bearer " + session["token"]
+        if "deviceId" in session:
+            headers = {key: value for key, value in headers.items() if key.lower() != "x-device-id"}
+            if session["deviceId"]:
+                headers["X-Device-Id"] = session["deviceId"]
+        return headers
+
+    def _normalize_over(self, data):
+        workflow = data.get("workflow", "over_only")
+        if workflow != "over_only":
+            raise ValueError("Auction over supports only the mark-over operation.")
+        source = data.get("overSource", "manual")
+        if not isinstance(source, str) or source not in {"manual", "live", "ocb", "c2d", "all"}:
+            raise ValueError("Choose Manual, Live, OCB, Touch & Buy, or All auction over.")
+        ids, duplicates = self._car_ids(data.get("carIds", ""), MAX_OVER_CARS)
+        tls = data.get("verifyTls", True)
+        if not isinstance(tls, bool):
+            raise ValueError("verifyTls must be true or false.")
+        return {
+            "type": "over", "name": "Auction over", "endpoint": "/v1/auction/trigger/over",
+            "count": len(ids), "duplicateCount": duplicates, "workflow": "over_only",
+            "workflowLabel": WORKFLOWS["over_only"][0], "overSource": source, "carIds": ids,
+            "baseUrl": self._base_url(data.get("baseUrl", BASE_URL)),
+            "delaySeconds": self._number(data.get("delaySeconds", 1), "Request delay", 0, 60),
+            "stepDelaySeconds": 0,
+            "timeoutSeconds": self._number(data.get("timeoutSeconds", 30), "Timeout", 1, 120),
+            "verifyTls": tls,
+            "session": self._session(data),
+            "headers": self._headers({"Content-Type": "application/json"}), "payload": {},
+        }
+
     def _normalize(self, data, require_token=False):
         if not isinstance(data, dict):
             raise ValueError("Request body must be a JSON object.")
+        if data.get("type") == "over":
+            return self._normalize_over(data)
         type_id = data.get("type")
         if not isinstance(type_id, str) or type_id not in self._by_type:
             raise ValueError("Choose Live, OCB, or Touch & Buy (C2D).")
@@ -302,10 +358,11 @@ class AuctionService:
         if not isinstance(verify_tls, bool):
             raise ValueError("verifyTls must be true or false.")
         workflow = data.get("workflow", "auction_only")
-        if not isinstance(workflow, str) or workflow not in WORKFLOWS:
+        if not isinstance(workflow, str) or workflow not in WORKFLOWS or workflow == "over_only":
             raise ValueError("Choose auction only, auction + bid, or auction + bid + trigger over.")
         config = {
             "type": type_id,
+            "session": self._session(data),
             "name": preset["name"],
             "endpoint": preset["endpoint"],
             "count": len(car_ids),
@@ -327,8 +384,8 @@ class AuctionService:
                 raise ValueError("Bid settings must be a JSON object.")
             template = preset["bidPayload"]
             config["bid"] = {
-                "token": self._credential(bid.get("token", ""), "Bid bearer token", required=require_token, bearer=True),
-                "deviceId": self._credential(bid.get("deviceId", ""), "Bid device ID"),
+                "token": self._credential(config["session"].get("token", bid.get("token", "")), "Bid bearer token", required=require_token, bearer=True),
+                "deviceId": self._credential(config["session"].get("deviceId", bid.get("deviceId", "")), "Bid device ID"),
                 "payload": self._payload(bid.get("payload", template), template),
             }
             if config["bid"]["payload"]["bidAmount"] <= 0:
@@ -355,9 +412,119 @@ class AuctionService:
             if bid["deviceId"]:
                 headers["X-Device-Id"] = bid["deviceId"]
             return {"carId": car_id, "url": config["baseUrl"] + "/v1/bid",
-                    "headers": self._headers(headers), "payload": payload}
+                    "headers": self._shared_headers(self._headers(headers), config), "payload": payload}
         return {"carId": car_id, "url": config["baseUrl"] + "/v1/auction/trigger/over",
-                "headers": self._headers({"Content-Type": "application/json"}), "payload": {"carId": int(car_id)}}
+                "headers": self._shared_headers(self._headers({"Content-Type": "application/json"}), config), "payload": {"carId": int(car_id)}}
+
+    def cancel_discovery(self):
+        with self._lock:
+            cancelled = self._discovery is not None
+            if cancelled:
+                self._discovery.set()
+            return {"cancelled": cancelled}
+
+    def discover(self, data):
+        if not isinstance(data, dict):
+            raise ValueError("Listing settings must be a JSON object.")
+        secrets = _secret_values(data)
+        session = self._session(data)
+        secrets |= _secret_values(session)
+        if not session.get("token"):
+            raise ValueError("Enter the shared session token before fetching auctions.")
+        source = data.get("source")
+        if not isinstance(source, str) or source not in {"live", "ocb", "c2d", "all"}:
+            raise ValueError("Choose Live, OCB, Touch & Buy, or All auctions to fetch.")
+        verify_tls = data.get("verifyTls", True)
+        if not isinstance(verify_tls, bool):
+            raise ValueError("verifyTls must be true or false.")
+        config = {
+            "session": session, "verifyTls": verify_tls,
+            "timeoutSeconds": self._number(data.get("timeoutSeconds", 30), "Timeout", 1, 120),
+            "_responseLimit": catalog.MAX_LISTING_RESPONSE_BYTES, "_strictResponseSize": True,
+        }
+        event = threading.Event()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("The dashboard is shutting down.")
+            if self._discovery is not None:
+                raise RuntimeError("Another catalog discovery is active.")
+            if any(run["status"] == "running" for run in self._runs.values()):
+                raise RuntimeError("A batch is running. Finish or stop it before fetching auctions.")
+            self._discovery = event
+        try:
+            ids, seen, sources = [], set(), []
+            duplicate_count = 0
+            for kind in (("live", "ocb", "c2d") if source == "all" else (source,)):
+                source_ids, raw_count, total, page_size = set(), 0, None, None
+                metadata, pages = {}, 0
+                page = 0 if kind == "c2d" else 1
+                timestamp = int(time.time())
+                while True:
+                    if event.is_set():
+                        raise ValueError("Auction discovery was stopped; no partial list was accepted.")
+                    if pages >= catalog.MAX_DISCOVERY_PAGES:
+                        raise ValueError("Listing exceeded the page limit; no partial list was accepted.")
+                    url, payload = catalog.listing_request(kind, page, session["token"], timestamp, metadata)
+                    headers = self._shared_headers(self._headers({
+                        "Accept": "application/json, text/plain, */*", "Content-Type": "application/json",
+                        "utm_source": "android", "versionCode": "472", "deviceTimeZone": "Asia/Calcutta",
+                        "startTime": datetime.now().astimezone().strftime("%a %b %d %Y %H:%M:%S GMT%z"),
+                    }), config)
+                    status, text, message = self._send({"url": url, "headers": headers, "payload": payload}, config)
+                    if event.is_set():
+                        raise ValueError("Auction discovery was stopped; no partial list was accepted.")
+                    if message is not None or status is None or not 200 <= status < 300:
+                        raise ValueError(f"{kind.upper()} listing request failed (HTTP {status if status is not None else 'unavailable'}); no partial list was accepted.")
+                    try:
+                        body = json.loads(text, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Invalid JSON constant")))
+                    except (ValueError, TypeError) as exc:
+                        raise ValueError("Listing response was not complete valid JSON; no partial list was accepted.") from exc
+                    parsed = catalog.parse_page(body, kind, page)
+                    pages += 1
+                    if total is None:
+                        total, page_size = parsed["total"], parsed["pageSize"]
+                        if total > MAX_OVER_CARS:
+                            raise ValueError(f"Listing contains more than {MAX_OVER_CARS} cars; no partial list was accepted.")
+                    elif parsed["total"] != total or parsed["pageSize"] != page_size:
+                        raise ValueError("Listing totals or page size changed during discovery; fetch again before marking over.")
+                    current_ids = parsed["ids"]
+                    if len(current_ids) > page_size or raw_count + len(current_ids) > total:
+                        raise ValueError("Listing row counts conflict with pagination; no partial list was accepted.")
+                    if len(set(current_ids)) != len(current_ids):
+                        raise ValueError("Listing repeated cars within a page; no partial list was accepted.")
+                    if source_ids.intersection(current_ids):
+                        raise ValueError("Listing repeated cars across pages; no partial list was accepted.")
+                    if not current_ids and raw_count != total:
+                        raise ValueError("Listing ended before its total was reached; no partial list was accepted.")
+                    source_ids.update(current_ids)
+                    raw_count += len(current_ids)
+                    for car_id in current_ids:
+                        if car_id in seen:
+                            duplicate_count += 1
+                        else:
+                            seen.add(car_id)
+                            ids.append(car_id)
+                            if len(ids) > MAX_OVER_CARS:
+                                raise ValueError(f"Combined listing exceeds {MAX_OVER_CARS} cars; no partial list was accepted.")
+                    metadata.update(parsed["metadata"])
+                    if raw_count == total:
+                        break
+                    page += 1
+                sources.append({"type": kind, "count": len(source_ids), "pages": pages})
+            if event.is_set():
+                raise ValueError("Auction discovery was stopped; no partial list was accepted.")
+            return {"source": source, "carIds": ids, "count": len(ids), "duplicateCount": duplicate_count,
+                    "sources": sources, "complete": True, "fetchedAt": _now()}
+        except Exception as exc:
+            # Never expose the private listing body or a server credential echo.
+            message = _redact(str(exc), secrets)
+            if isinstance(exc, RuntimeError):
+                raise RuntimeError(message) from None
+            raise ValueError(message) from None
+        finally:
+            with self._lock:
+                if self._discovery is event:
+                    self._discovery = None
 
     def preview(self, data):
         config = self._normalize(data)
@@ -381,6 +548,8 @@ class AuctionService:
         with self._lock:
             if self._closed:
                 raise RuntimeError("The dashboard is shutting down.")
+            if self._discovery is not None:
+                raise RuntimeError("Catalog discovery is active. Finish or stop fetching before running a batch.")
             if any(run["status"] == "running" for run in self._runs.values()):
                 raise RuntimeError("Another batch is running. Stop it or wait until it finishes.")
             while len(self._runs) >= MAX_RETAINED_RUNS:
@@ -439,14 +608,18 @@ class AuctionService:
     def shutdown(self):
         with self._lock:
             self._closed = True
+            if self._discovery is not None:
+                self._discovery.set()
             for cancel_event in self._cancellations.values():
                 cancel_event.set()
 
     @staticmethod
-    def _response_text(response):
-        body = response.read(MAX_RESPONSE_BYTES + 1)
-        text = body[:MAX_RESPONSE_BYTES].decode("utf-8", errors="replace")
-        if len(body) > MAX_RESPONSE_BYTES:
+    def _response_text(response, limit=MAX_RESPONSE_BYTES, strict=False):
+        body = response.read(limit + 1)
+        if strict and len(body) > limit:
+            raise ValueError("Listing response exceeds the size limit; no partial car list was accepted.")
+        text = body[:limit].decode("utf-8", errors="replace")
+        if len(body) > limit:
             text += "\n[Response truncated at 256 KB]"
         return text
 
@@ -471,13 +644,13 @@ class AuctionService:
         try:
             with opener.open(req, timeout=config["timeoutSeconds"]) as response:
                 status = response.status
-                text = self._response_text(response)
+                text = self._response_text(response, config.get("_responseLimit", MAX_RESPONSE_BYTES), config.get("_strictResponseSize", False))
                 return status, text, None
         except error.HTTPError as exc:
             with exc:
                 message = f"HTTP {exc.code}: {exc.reason}"
                 try:
-                    body = self._response_text(exc)
+                    body = self._response_text(exc, config.get("_responseLimit", MAX_RESPONSE_BYTES), config.get("_strictResponseSize", False))
                 except Exception as read_error:
                     return exc.code, "", f"{message}; response body could not be read ({type(read_error).__name__}: {read_error})."
                 if exc.code == 403 and re.search(r"error\s+code\s*:\s*1010\b", body, re.IGNORECASE):

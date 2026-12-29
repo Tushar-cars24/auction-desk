@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 from urllib import error, request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,6 +101,47 @@ class DesktopBoundaryTests(unittest.TestCase):
         for value in ("=1+1", "+cmd", "-1", "@SUM(A1)", "  =HYPERLINK()", "\t@bad"):
             self.assertTrue(csv_cell(value).startswith("'"))
         self.assertEqual(csv_cell("HTTP accepted"), "HTTP accepted")
+
+    def test_over_discovery_routes_require_launcher_token_and_return_only_verified_ids(self):
+        secret = "desktop-discovery-synthetic-session"
+        body = {"status": 200, "detail": {"other": {"cars": [{"carInfo": {"carId": 123, "appointmentId": 999}}]},
+                                              "total": 1, "page_size": 20, "servedTimestamp": 123}}
+        data = {"source": "live", "session": {"token": secret}}
+        self.assertEqual(self.call("/api/auction-over/discover", data=data, token=False)[0], 403)
+        self.assertEqual(self.call("/api/auction-over/discover/cancel", data={}, token=False)[0], 403)
+        with mock.patch.object(self.server.service, "_send", return_value=(200, json.dumps(body), None)) as send:
+            status, _, raw = self.call("/api/auction-over/discover", data=data)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["carIds"], ["123"])
+        self.assertTrue(json.loads(raw)["complete"])
+        self.assertNotIn(secret.encode(), raw)
+        self.assertEqual(send.call_count, 1)
+        status, _, raw = self.call("/api/auction-over/discover/cancel", data={})
+        self.assertEqual((status, json.loads(raw)), (200, {"cancelled": False}))
+        self.assertEqual(self.call("/api/auction-over/discover", data={"source": "live"})[0], 400)
+
+    def test_over_preview_dry_run_and_csv_export_use_one_over_step(self):
+        secret = "desktop-over-synthetic-session"
+        data = {"type": "over", "workflow": "over_only", "overSource": "manual", "carIds": "123,456",
+                "session": {"token": secret}, "delaySeconds": 0, "dryRun": True}
+        status, _, body = self.call("/api/preview", data=data)
+        self.assertEqual(status, 200)
+        self.assertNotIn(secret.encode(), body)
+        self.assertEqual(json.loads(body)["requests"][0]["steps"][0]["payload"], {"carId": 123})
+        status, _, body = self.call("/api/runs", data=data)
+        self.assertEqual(status, 201)
+        run = json.loads(body)
+        deadline = time.monotonic() + 3
+        while run["status"] == "running" and time.monotonic() < deadline:
+            time.sleep(.01)
+            run = json.loads(self.call("/api/runs/" + run["id"])[2])
+        self.assertEqual(run["simulated"], 2)
+        status, _, body = self.call(f"/api/runs/{run['id']}/export?format=csv")
+        self.assertEqual(status, 200)
+        rows = list(csv.DictReader(io.StringIO(body.decode("utf-8-sig"))))
+        self.assertEqual([row["Step"] for row in rows], ["over", "over"])
+        self.assertTrue(all(row["Workflow"] == "over_only" for row in rows))
+        self.assertNotIn(secret.encode(), body)
 
     def test_workflow_preview_dry_run_and_exports_redact_credentials(self):
         secret = "sample-private-bid-credential"

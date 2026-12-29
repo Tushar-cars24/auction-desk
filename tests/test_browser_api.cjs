@@ -797,3 +797,283 @@ test("bid startTime is fresh at dispatch and private credentials are removed aft
   await until(() => api._executionConfigs.size === 0 && api._runSecrets.size === 0);
   assert.equal(seen.length, 2);
 });
+
+const sharedCredential = "synthetic-shared-access-token";
+const sharedDevice = "synthetic-shared-device";
+const sharedSessionInput = { token: sharedCredential, deviceId: sharedDevice };
+const overConfig = (extra = {}) => ({ type: "over", workflow: "over_only", overSource: "manual", carIds: "00123,123 456", delaySeconds: 0, session: sharedSessionInput, ...extra });
+const listingCar = (id) => ({ carInfo: { carId: id, appointmentId: 900000 + Number(id) }, related: { carId: 999999 } });
+const catalogPage = (ids, extra = {}) => ({ status: 200, detail: { filtered: null, other: { cars: ids.map(listingCar) }, total: ids.length, page_size: 2, isLastPage: false, servedTimestamp: 123000, ...extra } });
+const touchPage = (ids, extra = {}) => ({ tabName: "C2D", cars: ids.map(listingCar), sessionTimestamp: 456000, pagination: { currentPage: 0, pageSize: 2, totalCount: ids.length, totalPages: Math.ceil(ids.length / 2), nextCursor: null, ...extra } });
+const discoveryInput = (source, extra = {}) => ({ source, session: sharedSessionInput, ...extra });
+const jsonReply = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+
+test("manual auction over previews deduplicated numeric requests, dry runs offline, and requires literal true", async () => {
+  const requests = [];
+  const api = create(async (url, options) => {
+    requests.push({ url, options, body: JSON.parse(options.body) });
+    return new Response(requests.length === 1 ? "true" : "false");
+  });
+  const preview = await api.preview(overConfig());
+  assert.equal(preview.type, "over");
+  assert.equal(preview.workflow, "over_only");
+  assert.deepEqual(preview.carIds, ["123", "456"]);
+  assert.equal(preview.duplicateCount, 1);
+  assert.equal(preview.requests[0].steps.length, 1);
+  assert.equal(preview.requests[0].steps[0].step, "over");
+  assert.deepEqual(preview.requests[0].payload, { carId: 123 });
+  assert.equal(requests.length, 0);
+  const dry = await complete(api, (await api.start(overConfig({ dryRun: true }))).id);
+  assert.equal(dry.simulated, 2);
+  assert.equal(requests.length, 0);
+  const run = await complete(api, (await api.start(overConfig())).id);
+  assert.deepEqual([run.succeeded, run.failed], [1, 1]);
+  assert.equal(requests.length, 2);
+  for (const sent of requests) {
+    assert.equal(sent.url, origin + "/v1/auction/trigger/over");
+    assert.equal(sent.options.headers.Authorization, `Bearer ${sharedCredential}`);
+    assert.equal(sent.options.headers["X-Device-Id"], sharedDevice);
+    assert.deepEqual(Object.keys(sent.body), ["carId"]);
+    assert.equal(typeof sent.body.carId, "number");
+  }
+  assert.equal(run.results[1].steps[0].acknowledgement, "rejected");
+  const exported = await (await call(api, `/api/runs/${run.id}/export?format=csv`)).text();
+  assert.match(exported, /over,over_only,over/);
+  for (const value of [preview, run, api.listRuns(), exported]) {
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    assert.equal(text.includes(sharedCredential), false);
+    assert.equal(text.includes(sharedDevice), false);
+  }
+});
+
+test("auction over rejects invalid modes and IDs while token-free manual mode remains available", async () => {
+  const api = create(async () => new Response("true"));
+  for (const data of [overConfig({ overSource: "unknown" }), overConfig({ workflow: "auction_only" }), overConfig({ carIds: ["9007199254740993"] }), config({ workflow: "over_only" })]) {
+    assert.equal((await call(api, "/api/preview", data)).status, 400);
+  }
+  const run = await complete(api, (await api.start(overConfig({ session: {}, carIds: [123] }))).id);
+  assert.equal(run.succeeded, 1);
+});
+
+test("one shared session token overrides legacy bid and advanced credentials for all mutation stages", async () => {
+  const requests = [];
+  const api = create(async (url, options) => {
+    requests.push({ url, options, body: JSON.parse(options.body) });
+    return acceptedStep(url);
+  });
+  const legacy = "unused-legacy-bid-token";
+  const data = chain({ carIds: [123], headers: { "Content-Type": "application/json", authorization: "Bearer unused-advanced-token" }, bid: { token: legacy, deviceId: "unused-device", payload: bidTemplate }, session: { token: `Bearer ${sharedCredential}`, deviceId: sharedDevice } });
+  const preview = await api.preview(data);
+  const run = await complete(api, (await api.start(data)).id);
+  assert.equal(run.succeeded, 1);
+  assert.equal(requests.length, 3);
+  for (const request of requests) {
+    assert.deepEqual(Object.keys(request.options.headers).filter((name) => name.toLowerCase() === "authorization"), ["Authorization"]);
+    assert.equal(request.options.headers.Authorization, `Bearer ${sharedCredential}`);
+    assert.equal(request.options.headers["X-Device-Id"], sharedDevice);
+  }
+  assert.equal(requests[1].body.tokenNo, sharedCredential);
+  const snapshot = JSON.stringify([preview, run, api.listRuns()]);
+  for (const secret of [sharedCredential, sharedDevice, legacy, "unused-advanced-token"]) assert.equal(snapshot.includes(secret), false);
+  const response = await call(api, "/api/runs", { ...data, session: { token: "" } });
+  assert.equal(response.status, 400);
+  assert.equal(requests.length, 3);
+});
+
+test("an explicitly cleared shared token removes advanced Authorization even in auction-only mode", async () => {
+  let seen;
+  const api = create(async (_url, options) => { seen = options.headers; return new Response("ok"); });
+  await complete(api, (await api.start(config({ carIds: [123], session: { token: "" }, headers: { "Content-Type": "application/json", authorization: "Bearer unused" } }))).id);
+  assert.equal(Object.keys(seen).some((key) => key.toLowerCase() === "authorization"), false);
+});
+
+test("Live discovery follows every page and forwards source timestamps without harvesting appointment or rail IDs", async () => {
+  const requests = [];
+  const api = create(async (url, options) => {
+    const body = JSON.parse(options.body); requests.push({ url, options, body });
+    return jsonReply(body.page === 1 ? catalogPage([123, 456], { total: 3, auctionIdOffset: "next-offset", collections: [{ carInfo: { carId: 777 } }] }) : catalogPage([789], { total: 3 }));
+  });
+  const result = await api.discover(discoveryInput("live"));
+  assert.deepEqual(result.carIds, ["123", "456", "789"]);
+  assert.deepEqual(result.sources, [{ type: "live", count: 3, pages: 2 }]);
+  assert.equal(result.complete, true);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].url, "https://catalog-service-stage.qac24svc.dev/v2/catalog");
+  assert.equal(requests[0].body.tab_name, "bidding");
+  assert.equal(requests[0].body.source, "live view");
+  assert.equal(requests[0].body.isFirstLaunch, true);
+  assert.equal(requests[0].body.token, sharedCredential);
+  assert.equal(requests[1].body.page, 2);
+  assert.equal(requests[1].body.served_time_stamp, 123000);
+  assert.equal(requests[1].body.auction_id_offset, "next-offset");
+  assert.equal(requests[0].options.headers.Authorization, `Bearer ${sharedCredential}`);
+  assert.equal(requests[0].options.headers["X-Device-Id"], sharedDevice);
+  assert.equal(api.listRuns().length, 0);
+  assert.equal(JSON.stringify(result).includes(sharedCredential), false);
+});
+
+test("OCB discovery uses the supplied OCB request and combines only selected-type car groups", async () => {
+  let sent;
+  const api = create(async (_url, options) => { sent = JSON.parse(options.body); return jsonReply(catalogPage([456], { filtered: { cars: [listingCar(123)] }, total: 2, similarBazaarCars: [listingCar(777)] })); });
+  const result = await api.discover(discoveryInput("ocb"));
+  assert.deepEqual(result.carIds, ["123", "456"]);
+  assert.equal(sent.tab_name, "ocb");
+  assert.equal(sent.page, 1);
+  assert.equal(sent.type, "full");
+  assert.equal(sent.search_text, "");
+  assert.equal(sent.earlyAccess, false);
+  assert.equal(Object.hasOwn(sent, "isFirstLaunch"), false);
+});
+
+test("Touch & Buy discovery accepts explicit root/detail/data wrappers and uses zero-based pagination", async () => {
+  for (const wrapper of ["root", "detail", "data"]) {
+    const requests = [];
+    const api = create(async (url, options) => {
+      const body = JSON.parse(options.body); requests.push({ url, options, body });
+      const page = touchPage(body.pagination.page === 0 ? [123, 456] : [789], { currentPage: body.pagination.page, totalCount: 3, totalPages: 2 });
+      page.tabName = "c2d"; // The source response lowercases TabTypes.C2D.getType().
+      return jsonReply(wrapper === "root" ? page : { [wrapper]: page });
+    });
+    const result = await api.discover(discoveryInput("c2d"));
+    assert.deepEqual(result.carIds, ["123", "456", "789"]);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].url, "https://dealer-api-gateway-stage.qac24svc.dev/c24-bff/api/v1/listing?ignoreEmptyDetail=true");
+    assert.deepEqual(requests[0].body.pagination, { page: 0, offset: 0, limit: 10 });
+    assert.equal(requests[1].body.pagination.page, 1);
+    assert.equal(requests[1].body.sessionTimestamp, 456000);
+    assert.equal(requests[0].body.tabName, "C2D");
+    assert.equal(Object.hasOwn(requests[0].body, "token"), false);
+    assert.equal(requests[0].options.headers.Authorization, `Bearer ${sharedCredential}`);
+  }
+});
+
+test("All discovery fetches all three sources before returning a deduplicated review list and sends no over requests", async () => {
+  const seen = [];
+  const api = create(async (url, options) => {
+    const body = JSON.parse(options.body); seen.push(url);
+    return jsonReply(body.tab_name === "bidding" ? catalogPage([123, 456]) : body.tab_name === "ocb" ? catalogPage([456, 789]) : touchPage([789, 999]));
+  });
+  const result = await (await call(api, "/api/auction-over/discover", discoveryInput("all"))).json();
+  assert.deepEqual(result.carIds, ["123", "456", "789", "999"]);
+  assert.equal(result.count, 4);
+  assert.equal(result.duplicateCount, 2);
+  assert.deepEqual(result.sources.map((source) => source.type), ["live", "ocb", "c2d"]);
+  assert.equal(seen.length, 3);
+  assert.equal(seen.some((url) => url.includes("trigger/over")), false);
+});
+
+test("empty listings complete explicitly without attempting to invent car IDs", async () => {
+  const api = create(async (_url, options) => jsonReply(JSON.parse(options.body).tabName === "C2D" ? touchPage([]) : catalogPage([])));
+  const result = await api.discover(discoveryInput("all"));
+  assert.deepEqual(result.carIds, []);
+  assert.equal(result.count, 0);
+  assert.equal(result.complete, true);
+});
+
+test("discovery requires a valid shared token before sending any catalog request", async () => {
+  let requests = 0;
+  const api = create(async () => { requests++; return jsonReply(catalogPage([])); });
+  for (const data of [discoveryInput("manual"), discoveryInput("all", { session: {} }), discoveryInput("live", { session: { token: "" } }), discoveryInput("c2d", { session: { token: "bad token" } }), discoveryInput("ocb", { session: { token: "bad\ntoken" } }), discoveryInput("live", { verifyTls: false })]) {
+    assert.equal((await call(api, "/api/auction-over/discover", data)).status, 400);
+  }
+  assert.equal(requests, 0);
+});
+
+test("discovery rejects unsupported, restricted, inconsistent, repeated and incomplete catalog pages", async () => {
+  const scenarios = [
+    [catalogPage([123], { total: 2 }), catalogPage([], { total: 2 })],
+    [catalogPage([123], { total: 2 }), catalogPage([123], { total: 2 })],
+    [catalogPage([123], { total: 2 }), catalogPage([456], { total: 3 })],
+    [catalogPage([123], { total: 2 }), catalogPage([456], { total: 2, page_size: 3 })],
+    [catalogPage([123, 123], { total: 2 })],
+    [catalogPage([123], { total: 0 })],
+    [catalogPage([123], { total: "1" })],
+    [catalogPage([123], { page_size: 0 })],
+    [catalogPage([123], { isListingRestricted: true })],
+    [{ status: 200, detail: { total: 1, page_size: 2, servedTimestamp: 1, collections: [listingCar(123)] } }],
+    [{ status: 200, detail: { ...catalogPage([123]).detail, other: { cars: [{ carId: 123 }] } } }],
+    [{ ...catalogPage([123]), success: false }],
+    [{ ...catalogPage([123]), isListingRestricted: true }],
+    [{ ...catalogPage([123]), status: "failure" }],
+    [catalogPage([123], { total: 10001 })],
+  ];
+  for (const sequence of scenarios) {
+    const api = create(async () => jsonReply(sequence.shift()));
+    const response = await call(api, "/api/auction-over/discover", discoveryInput("live"));
+    assert.equal(response.status, 400);
+    const body = await response.json();
+    assert.equal(Object.hasOwn(body, "carIds"), false);
+    assert.equal(api.listRuns().length, 0);
+  }
+});
+
+test("Touch & Buy discovery rejects cursors, ambiguous envelopes, wrong pages and invalid page totals", async () => {
+  for (const body of [touchPage([123], { nextCursor: "unsupported" }), touchPage([123], { currentPage: 1 }), touchPage([123], { totalPages: 5 }), { ...touchPage([123]), detail: touchPage([123]) }, { ...touchPage([123]), tabName: "OTHER" }, { ...touchPage([123]), isListingRestricted: true }, { ...touchPage([123]), sessionTimestamp: null }]) {
+    const api = create(async () => jsonReply(body));
+    assert.equal((await call(api, "/api/auction-over/discover", discoveryInput("c2d"))).status, 400);
+  }
+});
+
+test("an error in any All source discards the partial list and redacts credential echoes", async () => {
+  let requests = 0;
+  const api = create(async () => {
+    requests++;
+    if (requests === 1) return jsonReply(catalogPage([123]));
+    throw new Error(`echo ${sharedCredential} and ${sharedDevice}`);
+  });
+  const response = await call(api, "/api/auction-over/discover", discoveryInput("all"));
+  const body = await response.json();
+  assert.equal(response.status, 400);
+  assert.equal(Object.hasOwn(body, "carIds"), false);
+  assert.equal(JSON.stringify(body).includes(sharedCredential), false);
+  assert.equal(JSON.stringify(body).includes(sharedDevice), false);
+  assert.equal(requests, 2);
+  assert.equal(api._discovery, null);
+});
+
+test("large and non-JSON listing responses fail without a partial list or mutation", async () => {
+  for (const response of [new Response("x".repeat(2 * 1024 * 1024 + 1)), new Response("not json"), new Response("forbidden", { status: 403 })]) {
+    let requests = 0;
+    const api = create(async () => { requests++; return response; });
+    assert.equal((await call(api, "/api/auction-over/discover", discoveryInput("live"))).status, 400);
+    assert.equal(requests, 1);
+    assert.equal(api.listRuns().length, 0);
+  }
+});
+
+test("cancelling discovery aborts its read request, blocks concurrent operations, and returns no partial IDs", async () => {
+  let signal;
+  const api = create(async (_url, options) => new Promise((_resolve, reject) => {
+    signal = options.signal;
+    signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+  }));
+  const pending = call(api, "/api/auction-over/discover", discoveryInput("all"));
+  await until(() => signal);
+  assert.equal((await call(api, "/api/auction-over/discover", discoveryInput("live"))).status, 409);
+  assert.equal((await call(api, "/api/runs", overConfig())).status, 409);
+  assert.equal((await call(api, "/api/auction-over/discover/cancel", {})).status, 200);
+  const response = await pending;
+  assert.equal(response.status, 409);
+  assert.equal(Object.hasOwn(await response.json(), "carIds"), false);
+  assert.equal(signal.aborted, true);
+  assert.equal(api._discovery, null);
+  assert.equal(api.hasActiveRequest(), false);
+});
+
+test("ending the session cancels listing discovery and never sends later source requests", async () => {
+  let signal;
+  let requests = 0;
+  const api = create(async (_url, options) => {
+    requests++;
+    return new Promise((_resolve, reject) => {
+      signal = options.signal;
+      signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    });
+  });
+  const pending = call(api, "/api/auction-over/discover", discoveryInput("all"));
+  await until(() => signal);
+  await call(api, "/api/shutdown", {});
+  assert.equal((await pending).status, 409);
+  assert.equal(requests, 1);
+  assert.equal(signal.aborted, true);
+});

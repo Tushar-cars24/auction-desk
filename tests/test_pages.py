@@ -18,7 +18,7 @@ class PagesExportTests(unittest.TestCase):
             destination = build_pages.build(Path(folder) / "site")
             self.assertEqual({path.name for path in destination.iterdir()}, set(build_pages.PUBLIC_FILES))
             bootstrap = json.loads((destination / "bootstrap.json").read_text())
-            self.assertEqual(bootstrap["runtime"], {"version": "1.2.0", "mode": "browser"})
+            self.assertEqual(bootstrap["runtime"], {"version": "1.3.0", "mode": "browser"})
             self.assertTrue(bootstrap["defaults"]["verifyTls"])
             self.assertEqual(bootstrap["defaults"]["baseUrl"], "https://auction-service-stage.qac24svc.dev")
             self.assertEqual(bootstrap["defaults"]["bidBaseUrl"], "https://auction-service-stage.qac24svc.dev")

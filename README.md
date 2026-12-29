@@ -33,12 +33,12 @@ manually from the repository's Actions tab. In **Settings > Pages**, select
 See [the GitHub Pages guide](docs/github-pages.md) for deployment, local preview,
 API requirements, and troubleshooting.
 
-Version 1.2.0 uses `https://auction-service-stage.qac24svc.dev` for all three
+Version 1.3.0 uses `https://auction-service-stage.qac24svc.dev` for all three
 auction types. Live keeps `/internal/v1/auction`; OCB and Touch & Buy use
 `https://auction-service-stage.qac24svc.dev/v1/requestBid`.
 To update an existing browser tab, finish the
 active queue and export results, then hard reload with Command+Shift+R on Mac or
-Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.2.0** and Review
+Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.3.0** and Review
 requests shows the service host. Saved settings that use the old
 `auction-api-stage.qac24svc.dev` default migrate to the new default; custom
 origins remain available in Connection settings.
@@ -59,7 +59,7 @@ bid, or mark-over POST was sent to verify business execution during this update.
 
 ## Choose the workflow
 
-Version 1.2.0 adds a workflow dropdown for each of Live, OCB, and Touch & Buy.
+The workflow dropdown is available for each of Live, OCB, and Touch & Buy.
 Each type remembers its selection and settings in this tab's memory.
 
 | Selection | Requests for each car |
@@ -69,9 +69,9 @@ Each type remembers its selection and settings in this tab's memory.
 | Run auction, place bid and mark over | Start, bid, then call mark over after confirmed bid success. |
 
 For either bid workflow, set a positive bid amount and paste your current token
-into **Bid token**. The optional **Device ID** is sent as `X-Device-Id` when
-provided. Credentials remain in memory for the current session. The token is
-used in the bid Authorization header and `tokenNo` body field; it is redacted
+into **Session token** beside the app badge. The optional **Device ID** is sent as `X-Device-Id` when
+provided. Credentials remain in memory for the current session. The shared token
+is used for all external API Authorization headers and for the bid `tokenNo` field; it is redacted
 from review, results, and exports. No token is included in the public site.
 
 **Review requests** shows every planned step. Dry runs simulate all selected
@@ -83,6 +83,27 @@ A failed or unconfirmed step skips later steps for that car. Other cars continue
 unless the run is stopped. **View details** shows each step's request, response,
 and status; chained CSV exports contain one row per step, including skipped
 steps. See [workflow behavior and acknowledgement rules](docs/workflows.md).
+
+## Mark auctions over
+
+Open **Auction over** in the sidebar and choose **Manual auction over**, **Live
+auction over**, **OCB auction over**, **Touch & Buy auction over**, or **All
+auction over**. Manual mode accepts one or many car IDs. The other modes use
+**Fetch auctions** to collect the selected authenticated dealer listings before
+reviewing a batch. All mode combines all three listings and removes duplicate
+car IDs. Fetching a list does not close any auction.
+
+Paste a current dealer access token once in **Session token** beside the app
+badge. It is shared across running auctions, bids, listings, and mark-over
+requests. Manual mark-over can use the API without a token when permitted by the
+service; automatic listing requires one. Changing the token or listing selection
+invalidates the fetched list and its review. Ending the session clears it.
+
+Review the full ID list, then choose **Dry run** or **Run workflow**. Each actual
+request posts only the numeric car ID to `/v1/auction/trigger/over`; success
+requires HTTP 2xx and the literal response `true`. History and exports show
+per-car outcomes. See [the Auction over guide](docs/auction-over.md) for listing
+pagination, access scope, limits, and unsupported-response handling.
 
 ## Share and open the desktop version
 

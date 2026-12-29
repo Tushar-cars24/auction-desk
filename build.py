@@ -31,7 +31,7 @@ def main() -> int:
     if system not in {"Darwin", "Windows", "Linux"}:
         raise SystemExit(f"Unsupported build operating system: {system}")
 
-    for required in ("app.py", "backend.py", "presets.json", "web/index.html", "START-HERE.txt"):
+    for required in ("app.py", "backend.py", "catalog.py", "presets.json", "web/index.html", "START-HERE.txt"):
         if not (ROOT / required).is_file():
             raise SystemExit(f"Missing application file: {required}")
 

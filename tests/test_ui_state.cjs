@@ -15,7 +15,7 @@ function dashboardHarness(initialRuns = [], options = {}) {
   const replacements = [
     ...(!options.renderRuns ? [["  function showRun(run) {", "  function showRun(run) { state.run = run; globalThis.renderedRuns.push(run); return;"]] : []),
     ...(!options.renderHistory ? [["  function renderHistory() {", "  function renderHistory() { globalThis.historyRenderCount++; return;"]] : []),
-    ["  initialize();", "  globalThis.dashboard = { state, refreshHistory, currentBaseUrl, configInput, updateSummary, restoreConnectionSettings, fillSettings, renderParameters, bindEvents, api, json, quitApp, initialize, selectType, hasRunningBrowserBatch, updateWorkflow, renderBidParameters, workflowName, clearSessionCredentials, review, showDetail, appendResult, launch, saveDraft, showRun, renderHistory };"],
+    ["  initialize();", "  globalThis.dashboard = { state, refreshHistory, currentBaseUrl, configInput, updateSummary, restoreConnectionSettings, fillSettings, renderParameters, bindEvents, api, json, quitApp, initialize, selectType, hasRunningBrowserBatch, updateWorkflow, renderBidParameters, workflowName, clearSessionCredentials, review, showDetail, appendResult, launch, saveDraft, showRun, renderHistory, setView, sessionInput, sessionChanged, overConfigInput, changeOverSource, updateOver, invalidateOver, discoverOver };"],
   ];
   for (const [original, replacement] of replacements) {
     assert.equal(source.split(original).length, 2, `Expected one test boundary: ${original}`);
@@ -25,7 +25,7 @@ function dashboardHarness(initialRuns = [], options = {}) {
   const storage = { ...options.storage };
   const eventListeners = new Map();
   const confirmations = [];
-  const values = { delay: "1", timeout: "30", "car-ids": "123", "payload-json": "{}", "headers-json": "{}", workflow: "auction_only", "step-delay": "1", "bid-token": "", "bid-device-id": "", "bid-amount": "540000", "bid-json": "{}" };
+  const values = { delay: "1", timeout: "30", "car-ids": "123", "payload-json": "{}", "headers-json": "{}", workflow: "auction_only", "step-delay": "1", "bid-token": "", "bid-device-id": "", "bid-amount": "540000", "bid-json": "{}", "over-source": "manual", "over-car-ids": "", "over-delay": "1", "over-timeout": "30" };
   const node = (tagName = "div") => {
     let id = "";
     let value = "";
@@ -77,9 +77,9 @@ function dashboardHarness(initialRuns = [], options = {}) {
   };
   const element = (id) => {
     if (!elements.has(id)) {
-      const tagName = ["payload-json", "headers-json", "car-ids", "bid-json"].includes(id) ? "textarea"
-        : id === "workflow" ? "select"
-          : ["delay", "timeout", "step-delay", "bid-token", "bid-device-id", "bid-amount", "base-url", "bid-base-url", "verify-tls"].includes(id) ? "input"
+      const tagName = ["payload-json", "headers-json", "car-ids", "bid-json", "over-car-ids"].includes(id) ? "textarea"
+        : ["workflow", "over-source"].includes(id) ? "select"
+          : ["delay", "timeout", "step-delay", "bid-token", "bid-device-id", "bid-amount", "base-url", "bid-base-url", "verify-tls", "over-delay", "over-timeout"].includes(id) ? "input"
             : id.endsWith("-dialog") ? "dialog" : "div";
       const created = node(tagName);
       created.id = id;
@@ -766,7 +766,7 @@ function renderedText(harness) {
   return [...harness.elements.values()].map((entry) => entry.textContent).join("\n");
 }
 
-test("auction-only mode omits hidden bid credentials and payload from its configuration", () => {
+test("auction-only mode omits bid settings and uses the shared session credentials", () => {
   const harness = browserHarness();
   prepareWorkflow(harness);
   chooseWorkflow(harness, "auction_only", { token: syntheticBidToken, deviceId: syntheticDeviceId });
@@ -775,8 +775,8 @@ test("auction-only mode omits hidden bid credentials and payload from its config
   assert.equal(config.workflow, "auction_only");
   assert.equal(config.stepDelaySeconds, 1);
   assert.equal(Object.hasOwn(config, "bid"), false);
-  assert.equal(JSON.stringify(config).includes(syntheticBidToken), false);
-  assert.equal(JSON.stringify(config).includes(syntheticDeviceId), false);
+  assert.equal(config.session.token, syntheticBidToken);
+  assert.equal(config.session.deviceId, syntheticDeviceId);
   assert.equal(harness.elements.get("bid-fields").hidden, true);
   assert.equal(harness.elements.get("summary-workflow").textContent, workflowLabels.auction_only);
   assert.equal(harness.elements.get("summary-step-delay").textContent, "—");
@@ -819,7 +819,7 @@ test("both chained workflows collect session credentials and preserve false bid 
   }
 });
 
-test("per-type in-memory drafts retain workflow, zero step delay, bid edits, and separate credentials", () => {
+test("per-type drafts retain workflow and bid edits while the session credentials remain shared", () => {
   const harness = browserHarness();
   prepareWorkflow(harness);
   const entries = [
@@ -840,8 +840,10 @@ test("per-type in-memory drafts retain workflow, zero step delay, bid edits, and
     assert.equal(harness.elements.get("workflow").value, entry.workflow);
     assert.equal(harness.elements.get("step-delay").value, entry.stepDelay);
     assert.equal(harness.elements.get("bid-amount").value, String(entry.amount));
-    assert.equal(harness.elements.get("bid-token").value, syntheticBidToken + entry.type);
-    assert.equal(harness.elements.get("bid-device-id").value, syntheticDeviceId + entry.type);
+    assert.equal(harness.elements.get("bid-token").value, syntheticBidToken + "c2d");
+    assert.equal(harness.elements.get("bid-device-id").value, syntheticDeviceId + "c2d");
+    assert.equal(Object.hasOwn(harness.dashboard.state.drafts[entry.type], "bidToken"), false);
+    assert.equal(Object.hasOwn(harness.dashboard.state.drafts[entry.type], "deviceId"), false);
     const payload = JSON.parse(harness.elements.get("bid-json").value);
     for (const flag of ["highestBidder", "isMaxBid", "isParticipated"]) assert.equal(payload[flag], false);
   }
@@ -1022,8 +1024,8 @@ test("ending a session clears password controls, every type's draft credentials,
   assert.equal(harness.elements.get("bid-device-id").value, "");
   assert.equal(harness.dashboard.state.reviewed, null);
   for (const draft of Object.values(harness.dashboard.state.drafts)) {
-    assert.equal(draft.bidToken, "");
-    assert.equal(draft.deviceId, "");
+    assert.equal(Object.hasOwn(draft, "bidToken"), false);
+    assert.equal(Object.hasOwn(draft, "deviceId"), false);
   }
   assert.equal(JSON.stringify(harness.dashboard.state.drafts).includes(syntheticBidToken), false);
   assert.equal(JSON.stringify(harness.dashboard.state.drafts).includes(syntheticDeviceId), false);
@@ -1089,4 +1091,275 @@ test("ending either session clears credentials supplied only through advanced ed
       assert.equal(JSON.stringify(harness.storage).includes(secret), false);
     }
   }
+});
+
+function chooseOver(harness, source = "manual") {
+  prepareRouting(harness);
+  harness.elements.get("over-source").value = source;
+  harness.dashboard.changeOverSource();
+  harness.dashboard.setView("over", false);
+  harness.document.getElementById("review-dialog");
+  harness.document.getElementById("start-run-button");
+}
+
+function discoveredCars(source = "all", ids = ["123", "456"]) {
+  return { source, complete: true, carIds: ids, count: ids.length, duplicateCount: source === "all" ? 1 : 0, fetchedAt: "2026-12-29T10:00:00Z", sources: (source === "all" ? ["live", "ocb", "c2d"] : [source]).map((type) => ({ type, count: ids.length, pages: 2 })) };
+}
+
+function overPreview(config) {
+  const carIds = typeof config.carIds === "string" ? [...new Set(config.carIds.split(/[\s,;]+/).filter(Boolean))] : config.carIds;
+  const first = { carId: carIds[0], url: config.baseUrl + "/v1/auction/trigger/over", headers: config.session.token ? { Authorization: "[redacted]", "Content-Type": "application/json" } : { "Content-Type": "application/json" }, payload: { carId: Number(carIds[0]) } };
+  return { ...config, session: { token: "[redacted]", deviceId: "[redacted]" }, name: "Auction over", count: carIds.length, duplicateCount: 0, carIds, requests: [{ ...first, steps: [{ ...first, step: "over", label: "Mark auction over" }] }] };
+}
+
+test("manual auction over accepts single or bulk car IDs without requiring a session token", () => {
+  const harness = browserHarness();
+  chooseOver(harness);
+  for (const ids of ["123", "123, 456\n789"]) {
+    harness.elements.get("over-car-ids").value = ids;
+    harness.dashboard.updateOver();
+    const config = harness.dashboard.overConfigInput();
+    assert.equal(config.type, "over");
+    assert.equal(config.workflow, "over_only");
+    assert.equal(config.overSource, "manual");
+    assert.equal(config.carIds, ids);
+    assert.equal(config.baseUrl, bidBaseUrl);
+    assert.equal(config.session.token, "");
+    assert.equal(config.verifyTls, true);
+    assert.equal(Object.hasOwn(config, "bid"), false);
+    assert.equal(harness.elements.get("over-review-button").disabled, false);
+    assert.equal(harness.elements.get("over-car-ids").readOnly, false);
+  }
+  assert.equal(harness.browserCalls.length, 0);
+});
+
+test("listing discovery requires the shared session token and validates timeout before API traffic", async () => {
+  const harness = browserHarness();
+  chooseOver(harness, "live");
+  await harness.dashboard.discoverOver();
+  assert.match(harness.elements.get("over-error").textContent, /session token/i);
+  assert.equal(harness.browserCalls.length, 0);
+  harness.elements.get("bid-token").value = syntheticBidToken;
+  harness.elements.get("over-timeout").value = "0";
+  await harness.dashboard.discoverOver();
+  assert.match(harness.elements.get("over-error").textContent, /timeout/i);
+  assert.equal(harness.browserCalls.length, 0);
+});
+
+test("all four listing options fetch through the shared token and require review before any mutation", async () => {
+  for (const source of ["live", "ocb", "c2d", "all"]) {
+    const harness = browserHarness({ handle: async (requestPath, options) => {
+      assert.equal(requestPath, "/api/auction-over/discover");
+      const data = JSON.parse(options.body);
+      assert.equal(data.source, source);
+      assert.equal(data.session.token, syntheticBidToken);
+      assert.equal(data.session.deviceId, syntheticDeviceId);
+      return Response.json(discoveredCars(source));
+    } });
+    chooseOver(harness, source);
+    harness.elements.get("bid-token").value = syntheticBidToken;
+    harness.elements.get("bid-device-id").value = syntheticDeviceId;
+    assert.throws(() => harness.dashboard.overConfigInput(), /fetch the complete listings/i);
+    await harness.dashboard.discoverOver();
+    assert.equal(harness.elements.get("over-error").textContent, "");
+    assert.equal(harness.elements.get("over-car-ids").value, "123, 456");
+    assert.equal(harness.elements.get("over-car-ids").readOnly, true);
+    assert.equal(harness.elements.get("over-review-button").disabled, false);
+    assert.match(harness.elements.get("over-source-summary").textContent, /2 cars · 2 pages/);
+    assert.deepEqual(JSON.parse(JSON.stringify(harness.dashboard.overConfigInput().carIds)), ["123", "456"]);
+    harness.elements.get("over-car-ids").value = "999";
+    assert.deepEqual(JSON.parse(JSON.stringify(harness.dashboard.overConfigInput().carIds)), ["123", "456"], "only the confirmed fetched snapshot is used");
+    assert.equal(harness.browserCalls.length, 1);
+    assert.equal(harness.elements.get("review-dialog").open, false);
+    assert.equal(renderedText(harness).includes(syntheticBidToken), false);
+    assert.equal(JSON.stringify(harness.storage).includes(syntheticBidToken), false);
+  }
+});
+
+test("incomplete, malformed or empty discoveries never enable auction-over execution", async () => {
+  for (const response of [{ ...discoveredCars(), complete: false }, { ...discoveredCars(), count: 3 }, discoveredCars("all", ["123", "123"]), discoveredCars("all", ["9007199254740993"]), discoveredCars("all", [])]) {
+    const harness = browserHarness({ handle: async () => Response.json(response) });
+    chooseOver(harness, "all");
+    harness.elements.get("bid-token").value = syntheticBidToken;
+    await harness.dashboard.discoverOver();
+    assert.equal(harness.elements.get("over-review-button").disabled, true);
+    assert.throws(() => harness.dashboard.overConfigInput(), /fetch the complete listings|no auctions/i);
+    assert.equal(harness.browserCalls.length, 1);
+  }
+});
+
+test("a failed listing request clears a previously fetched batch without exposing credentials", async () => {
+  let fail = false;
+  const harness = browserHarness({ handle: async () => fail ? Response.json({ error: "Unsupported C2D listing response. No partial batch accepted." }, { status: 400 }) : Response.json(discoveredCars()) });
+  chooseOver(harness, "all");
+  harness.elements.get("bid-token").value = syntheticBidToken;
+  await harness.dashboard.discoverOver();
+  assert.equal(harness.elements.get("over-review-button").disabled, false);
+  fail = true;
+  await harness.dashboard.discoverOver();
+  assert.equal(harness.elements.get("over-review-button").disabled, true);
+  assert.equal(harness.elements.get("over-car-ids").value, "");
+  assert.match(harness.elements.get("over-error").textContent, /unsupported C2D/i);
+  assert.equal(harness.dashboard.state.overSnapshot, null);
+});
+
+test("changing the shared token invalidates fetched cars and reviewed credentials while preserving type drafts", async () => {
+  const harness = browserHarness({ handle: async () => Response.json(discoveredCars()) });
+  prepareWorkflow(harness);
+  chooseWorkflow(harness, "auction_bid", { token: syntheticBidToken });
+  harness.dashboard.saveDraft();
+  chooseOver(harness, "all");
+  await harness.dashboard.discoverOver();
+  harness.dashboard.state.reviewed = harness.dashboard.overConfigInput();
+  harness.elements.get("review-dialog").showModal();
+  harness.elements.get("bid-token").value = "replacement-session-token";
+  harness.dashboard.sessionChanged();
+  assert.equal(harness.dashboard.state.reviewed, null);
+  assert.equal(harness.dashboard.state.overSnapshot, null);
+  assert.equal(harness.elements.get("over-car-ids").value, "");
+  assert.equal(harness.elements.get("over-review-button").disabled, true);
+  assert.equal(harness.elements.get("review-dialog").open, false);
+  harness.dashboard.selectType("ocb");
+  assert.equal(harness.elements.get("bid-token").value, "replacement-session-token");
+  harness.dashboard.selectType("live");
+  assert.equal(harness.elements.get("workflow").value, "auction_bid");
+  assert.equal(harness.dashboard.configInput().session.token, "replacement-session-token");
+  assert.equal(JSON.stringify(harness.dashboard.state.drafts).includes(syntheticBidToken), false);
+});
+
+test("source changes cancel discovery and reject late responses without publishing a partial list", async () => {
+  let finish;
+  const harness = browserHarness({ handle: async (requestPath) => {
+    if (requestPath.endsWith("/cancel")) return Response.json({ cancelled: true });
+    assert.equal(requestPath, "/api/auction-over/discover");
+    return new Promise((resolve) => { finish = resolve; });
+  } });
+  chooseOver(harness, "live");
+  harness.elements.get("bid-token").value = syntheticBidToken;
+  const pending = harness.dashboard.discoverOver();
+  assert.equal(harness.dashboard.state.discovering, true);
+  assert.equal(harness.elements.get("over-stop-fetch").hidden, false);
+  harness.elements.get("over-source").value = "ocb";
+  harness.dashboard.changeOverSource();
+  finish(Response.json(discoveredCars("live")));
+  await pending;
+  assert.equal(harness.dashboard.state.discovering, false);
+  assert.equal(harness.dashboard.state.overSnapshot, null);
+  assert.equal(harness.elements.get("over-car-ids").value, "");
+  assert.equal(harness.elements.get("over-review-button").disabled, true);
+  assert.equal(harness.browserCalls.some((call) => call.path.endsWith("/cancel")), true);
+});
+
+test("stopping discovery ignores a late successful response and keeps mark-over disabled", async () => {
+  let finish;
+  const harness = browserHarness({ handle: async (requestPath) => requestPath.endsWith("/cancel") ? Response.json({ cancelled: true }) : new Promise((resolve) => { finish = resolve; }) });
+  chooseOver(harness, "all");
+  harness.elements.get("bid-token").value = syntheticBidToken;
+  const pending = harness.dashboard.discoverOver();
+  harness.dashboard.invalidateOver("Listing stopped. No auctions were marked over.");
+  finish(Response.json(discoveredCars()));
+  await pending;
+  assert.equal(harness.dashboard.state.overSnapshot, null);
+  assert.match(harness.elements.get("over-status").textContent, /stopped/i);
+  assert.equal(harness.elements.get("over-review-button").disabled, true);
+});
+
+test("manual IDs survive switching listing options, and returning to a listing requires a fresh fetch", () => {
+  const harness = browserHarness();
+  chooseOver(harness);
+  harness.elements.get("over-car-ids").value = "123, 456";
+  harness.elements.get("over-source").value = "live";
+  harness.dashboard.changeOverSource();
+  assert.equal(harness.elements.get("over-car-ids").value, "");
+  harness.elements.get("over-source").value = "manual";
+  harness.dashboard.changeOverSource();
+  assert.equal(harness.elements.get("over-car-ids").value, "123, 456");
+  assert.equal(harness.elements.get("over-car-ids").readOnly, false);
+});
+
+test("auction-over review shows only the over request and dry run launches the frozen reviewed list", async () => {
+  let launched;
+  const run = { ...completedWorkflowRun("over_only"), type: "over", name: "Auction over", dryRun: true };
+  const harness = browserHarness({ handle: async (requestPath, options) => {
+    if (requestPath === "/api/preview") return Response.json(overPreview(JSON.parse(options.body)));
+    if (options.method === "POST") { launched = JSON.parse(options.body); return Response.json(run, { status: 201 }); }
+    return Response.json({ runs: [run] });
+  } });
+  chooseOver(harness);
+  harness.elements.get("over-car-ids").value = "123, 456";
+  await harness.dashboard.review({ preventDefault() {} }, true);
+  assert.equal(harness.elements.get("over-error").textContent, "");
+  assert.equal(harness.elements.get("review-dialog").open, true);
+  assert.match(harness.elements.get("review-steps").textContent, /\/v1\/auction\/trigger\/over/);
+  assert.equal(harness.elements.get("review-steps").textContent.includes("/v1/bid"), false);
+  assert.equal(harness.elements.get("review-ids-list").textContent, "123, 456");
+  harness.elements.get("over-car-ids").value = "789";
+  await harness.dashboard.launch(true);
+  assert.equal(launched.type, "over");
+  assert.equal(launched.workflow, "over_only");
+  assert.equal(launched.carIds, "123, 456");
+  assert.equal(launched.dryRun, true);
+  assert.equal(Object.hasOwn(launched, "bid"), false);
+  assert.equal(harness.browserCalls.filter((call) => call.path === "/api/runs" && call.options.method === "POST").length, 1);
+});
+
+test("a token edited during preview cannot reactivate a stale reviewed configuration", async () => {
+  let finish;
+  const harness = browserHarness({ handle: async (_path, options) => new Promise((resolve) => { finish = () => resolve(Response.json(workflowPreview(JSON.parse(options.body)))); }) });
+  prepareWorkflow(harness);
+  chooseWorkflow(harness, "auction_bid", { token: syntheticBidToken });
+  const pending = harness.dashboard.review({ preventDefault() {} });
+  harness.elements.get("bid-token").value = "replacement-session-token";
+  harness.dashboard.sessionChanged();
+  finish();
+  await pending;
+  assert.equal(harness.dashboard.state.reviewed, null);
+  assert.equal(harness.elements.get("review-dialog").open, false);
+  assert.match(harness.elements.get("form-error").textContent, /session or auction selection changed/i);
+});
+
+test("the shared execution monitor follows run and over views and discovery protects browser unload", () => {
+  const harness = browserHarness();
+  prepareRouting(harness);
+  for (const view of ["run", "over", "history", "settings"]) {
+    harness.dashboard.setView(view, false);
+    assert.equal(harness.elements.get("results-panel").hidden, !["run", "over"].includes(view));
+    for (const other of ["run", "over", "history", "settings"]) assert.equal(harness.elements.get("view-" + other).hidden, view !== other);
+  }
+  harness.dashboard.bindEvents();
+  harness.dashboard.state.discovering = true;
+  let prevented = false;
+  harness.eventListeners.get("beforeunload")({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+});
+
+test("session shutdown clears a discovered snapshot, manual car IDs, and shared token visibility", async () => {
+  const harness = browserHarness({ handle: async (requestPath) => requestPath === "/api/shutdown" ? Response.json({ stopped: true }) : Response.json(discoveredCars()) });
+  chooseOver(harness, "all");
+  harness.elements.get("bid-token").value = syntheticBidToken;
+  harness.elements.get("bid-token").type = "text";
+  harness.elements.get("bid-device-id").value = syntheticDeviceId;
+  harness.dashboard.state.manualOverIds = "789";
+  await harness.dashboard.discoverOver();
+  await harness.dashboard.quitApp();
+  assert.equal(harness.elements.get("bid-token").value, "");
+  assert.equal(harness.elements.get("bid-token").type, "password");
+  assert.equal(harness.elements.get("bid-device-id").value, "");
+  assert.equal(harness.dashboard.state.overSnapshot, null);
+  assert.equal(harness.dashboard.state.manualOverIds, "");
+  assert.equal(harness.elements.get("over-car-ids").value, "");
+  assert.equal(harness.elements.get("over-review-button").disabled, true);
+});
+
+test("the HTML provides one shared token input, five over options, and one monitor outside the views", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
+  assert.equal((html.match(/id="bid-token"/g) || []).length, 1);
+  assert.equal((html.match(/id="results-panel"/g) || []).length, 1);
+  assert.ok(html.indexOf('id="bid-token"') < html.indexOf('id="view-run"'));
+  assert.ok(html.indexOf('id="results-panel"') > html.indexOf('id="view-over"'));
+  assert.ok(html.indexOf('id="results-panel"') < html.indexOf('id="view-history"'));
+  const select = html.match(/<select id="over-source">([\s\S]*?)<\/select>/)[1];
+  assert.deepEqual([...select.matchAll(/value="([^"]+)"/g)].map((match) => match[1]), ["manual", "live", "ocb", "c2d", "all"]);
+  assert.match(html, /for="bid-token">Session token/);
+  assert.match(html, /data-view="over"/);
 });
