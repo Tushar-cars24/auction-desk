@@ -25,7 +25,8 @@ import catalog
 
 BASE_URL = "https://auction-service-stage.qac24svc.dev"
 BID_BASE_URL = BASE_URL
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
+DEFAULT_DEVICE_ID = "b6f04e3e5b116af2"
 USER_AGENT = f"AuctionDesk/{APP_VERSION}"
 WORKFLOWS = {
     "over_only": ("Auction over", ("over",)),
@@ -107,6 +108,53 @@ def _redact(value, secrets=()):
     return copy.deepcopy(value)
 
 
+def _listing_error_detail(response, secrets):
+    """Select diagnostic fields only, redacting before any display truncation."""
+    sanitized = _redact(response if isinstance(response, str) else "", secrets)
+    try:
+        body = json.loads(sanitized)
+    except (ValueError, TypeError, RecursionError):
+        body = None
+    parts = []
+
+    def primitive(value):
+        if isinstance(value, str) and value.strip():
+            parts.append(value)
+        elif _finite_number(value):
+            parts.append(str(value))
+
+    def fields(value, depth=0):
+        if depth > 3:
+            return
+        if isinstance(value, dict):
+            for key in ("message", "error", "title", "detail", "code"):
+                item = value.get(key)
+                if isinstance(item, (dict, list)) and key in {"error", "detail"}:
+                    fields(item, depth + 1)
+                else:
+                    primitive(item)
+            if isinstance(value.get("data"), dict):
+                fields(value["data"], depth + 1)
+            if "errors" in value:
+                fields(value["errors"], depth + 1)
+        elif isinstance(value, list):
+            for item in value[:10]:
+                fields(item, depth + 1)
+        else:
+            primitive(value)
+
+    if body is not None:
+        fields(body)
+    elif sanitized.strip() and not sanitized.lstrip().startswith(("{", "[")):
+        parts.append(sanitized)
+    # Error pages and stack traces are not useful, safe application messages.
+    parts = [part for part in parts if not re.search(r"<!doctype|</?[a-z][^>]*>|(?:^|\n)\s*at\s+[\w.$]+\(", part, re.IGNORECASE)]
+    detail = " ".join(dict.fromkeys(" ".join(part.split()) for part in parts))
+    # The full response has already been sanitized; mask generic Bearer values too.
+    detail = re.sub(r"(?i)\bBearer\s+[^\s,;]+", "Bearer [REDACTED]", detail)
+    return detail[:797] + "..." if len(detail) > 800 else detail
+
+
 class _NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Starting an auction is a mutation: never replay a POST at another URL.
@@ -136,6 +184,7 @@ class AuctionService:
                 "stepDelaySeconds": 1,
                 "timeoutSeconds": 30,
                 "verifyTls": True,
+                "deviceId": DEFAULT_DEVICE_ID,
             },
             "runtime": {"version": APP_VERSION},
         }
@@ -300,10 +349,9 @@ class AuctionService:
         session = data.get("session", {})
         if not isinstance(session, dict):
             raise ValueError("Session settings must be a JSON object.")
-        result = {}
-        for key, name, bearer in (("token", "Session token", True), ("deviceId", "Session device ID", False)):
-            if key in session:
-                result[key] = AuctionService._credential(session[key], name, bearer=bearer)
+        result = {"deviceId": DEFAULT_DEVICE_ID}
+        if "token" in session:
+            result["token"] = AuctionService._credential(session["token"], "Session token", bearer=True)
         return result
 
     @staticmethod
@@ -434,6 +482,7 @@ class AuctionService:
         source = data.get("source")
         if not isinstance(source, str) or source not in {"live", "ocb", "c2d", "all"}:
             raise ValueError("Choose Live, OCB, Touch & Buy, or All auctions to fetch.")
+        catalog.validate_listing_device(source, session.get("deviceId"))
         verify_tls = data.get("verifyTls", True)
         if not isinstance(verify_tls, bool):
             raise ValueError("verifyTls must be true or false.")
@@ -474,7 +523,11 @@ class AuctionService:
                     if event.is_set():
                         raise ValueError("Auction discovery was stopped; no partial list was accepted.")
                     if message is not None or status is None or not 200 <= status < 300:
-                        raise ValueError(f"{kind.upper()} listing request failed (HTTP {status if status is not None else 'unavailable'}); no partial list was accepted.")
+                        detail = _listing_error_detail(text, secrets)
+                        reason = f": {detail}" if detail else ""
+                        raise ValueError(f"{kind.upper()} listing request failed (page {page}, "
+                                         f"HTTP {status if status is not None else 'unavailable'}, POST {url})"
+                                         f"{reason}; no partial list was accepted.")
                     try:
                         body = json.loads(text, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Invalid JSON constant")))
                     except (ValueError, TypeError) as exc:

@@ -118,10 +118,12 @@ class WorkflowTests(unittest.TestCase):
                     self.assertIs(type(over["payload"]["carId"]), int)
                     self.assertEqual(over["payload"], {"carId": int(bid["payload"]["carId"])})
                     self.assertFalse(any(key.lower() == "authorization" for key in auction["headers"]))
-                    self.assertFalse(any(key.lower() in {"authorization", "xdeviceid", "x-device-id"} for key in over["headers"]))
+                    self.assertFalse(any(key.lower() == "authorization" for key in over["headers"]))
+                    self.assertEqual(auction["headers"]["X-Device-Id"], backend.DEFAULT_DEVICE_ID)
+                    self.assertEqual(over["headers"]["X-Device-Id"], backend.DEFAULT_DEVICE_ID)
                     self.assertEqual(bid["headers"]["Authorization"], "Bearer " + TEST_CREDENTIAL)
                     self.assertEqual(bid["payload"]["tokenNo"], TEST_CREDENTIAL)
-                    self.assertEqual(bid["headers"]["X-Device-Id"], TEST_DEVICE)
+                    self.assertEqual(bid["headers"]["X-Device-Id"], backend.DEFAULT_DEVICE_ID)
                     self.assertFalse(any(key.lower() == "xdeviceid" for key in bid["headers"]))
                     self.assertEqual(bid["headers"]["Versioncode"], "472")
                     self.assertEqual(bid["headers"]["Devicetimezone"], "Asia/Calcutta")
@@ -131,11 +133,11 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(bid["payload"]["auctionType"], "")
                 self.assertTrue(all([step["status"] for step in row["steps"]] == ["success"] * 3 for row in run["results"]))
 
-    def test_two_step_workflow_omits_over_and_optional_device_header(self):
+    def test_two_step_workflow_omits_over_and_sends_fixed_device_header(self):
         run = self.complete(self.service.start(self.config(workflow="auction_bid", bid={"token": "Bearer " + TEST_CREDENTIAL})))
         self.assertEqual(run["succeeded"], 1)
         self.assertEqual([entry["path"] for entry in self.server.captured], ["/internal/v1/auction", "/v1/bid"])
-        self.assertNotIn("X-Device-Id", self.server.captured[1]["headers"])
+        self.assertEqual(self.server.captured[1]["headers"]["X-Device-Id"], backend.DEFAULT_DEVICE_ID)
         self.assertEqual(self.server.captured[1]["payload"]["tokenNo"], TEST_CREDENTIAL)
 
     def test_default_workflow_preserves_legacy_http_acceptance(self):
@@ -293,7 +295,7 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 self.service.preview(self.config(bid={"payload": payload}))
         for bid in ({"token": "fake\r\nInjected: bad"}, {"token": "contains space"},
-                    {"token": 123}, {"deviceId": "device\nInjected"}, {"deviceId": False}):
+                    {"token": 123}):
             with self.subTest(bid=bid), self.assertRaises(ValueError):
                 self.service.preview(self.config(bid=bid))
         for delay in (-1, 61, True, float("nan"), 10 ** 1000):

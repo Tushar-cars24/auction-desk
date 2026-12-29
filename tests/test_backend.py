@@ -142,7 +142,7 @@ class AuctionServiceTests(unittest.TestCase):
                     if kind in ("ocb", "c2d"):
                         self.assertEqual(request["headers"], {
                             "Content-Type": "application/json", "cache-control": "no-cache",
-                            "User-Agent": backend.USER_AGENT,
+                            "User-Agent": backend.USER_AGENT, "X-Device-Id": backend.REDACTED,
                         })
         opener.assert_not_called()
         defaults = self.service.bootstrap()["defaults"]
@@ -221,7 +221,7 @@ class AuctionServiceTests(unittest.TestCase):
                 user_agents = [(name, value) for name, value in preview["headers"].items()
                                if name.lower() == "user-agent"]
                 self.assertEqual(user_agents, [("User-Agent", backend.USER_AGENT)])
-                self.assertEqual(preview["requests"][0]["headers"], preview["headers"])
+                self.assertEqual(preview["requests"][0]["headers"], dict(preview["headers"], **{"X-Device-Id": backend.REDACTED}))
 
     def test_descriptive_client_identity_passes_gateway_for_every_auction_type(self):
         self.server.filter_urllib_user_agent = True

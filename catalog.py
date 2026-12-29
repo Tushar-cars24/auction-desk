@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 
 CATALOG_URL = "https://catalog-service-stage.qac24svc.dev/v2/catalog"
 C2D_URL = "https://dealer-api-gateway-stage.qac24svc.dev/c24-bff/api/v1/listing?ignoreEmptyDetail=true"
@@ -14,6 +15,14 @@ MAX_DISCOVERY_PAGES = 1000
 MAX_DISCOVERY_CARS = 10000
 MAX_LISTING_RESPONSE_BYTES = 2 * 1024 * 1024
 SORT = [{"key": "sort", "subItems": [{"key": "1", "order": "desc", "subTitle": "Cars24 Recommended", "title": "Cars24Recommended", "label": "Default", "default": True}], "title": "Sort by", "type": "sort"}]
+
+
+def validate_listing_device(source, device_id):
+    """Legacy catalogs require a safe device ID in their session resolver."""
+    if source in {"live", "ocb", "all"} and (
+            not isinstance(device_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", device_id)):
+        raise ValueError("The configured Device ID (X-Device-Id) is invalid for Live and OCB listings: "
+                         "use 8–128 letters, numbers, underscores, or hyphens.")
 
 
 def listing_request(source, page, token, timestamp, metadata):

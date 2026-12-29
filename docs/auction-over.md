@@ -22,8 +22,12 @@ or Browser app badge. A Bearer prefix is optional. The shared token takes
 precedence over a copied Authorization header and is sent to the selected auction
 API, the catalog service, and the dealer API gateway. Live/OCB listing bodies also
 receive the token; bid bodies use the same token in `tokenNo`. C2D uses the header
-without adding an unrequested token body field. An optional shared Device ID is
-sent as `X-Device-Id` where applicable.
+without adding an unrequested token body field. Every external API request also
+uses the configured fixed `X-Device-Id`. Its single definition is
+`DEFAULT_DEVICE_ID` in `backend.py`; the browser reads bootstrap defaults. The
+Device ID display is read-only, and caller-supplied device overrides are ignored.
+The configured ID is intentionally public configuration; the login token remains
+session-only.
 
 There is no token embedded in source or generated assets, and no automatic login
 or refresh API. Credentials remain in session memory and are redacted from
@@ -96,3 +100,18 @@ fetches. Read-only CORS preflights allow the hosted origin and listing headers.
 No live auction, bid, or mark-over POST is sent by the automated checks. Neither
 a successful preflight nor an offline test proves a live dealer's authorization
 or the current remote BFF mapping.
+
+## HTTP 400 diagnostics
+
+Catalog-Service's `DealerSessionIdentityResolver` requires a valid Device ID
+even though the controller declares the header optional for request binding. A
+missing or invalid value raises `X-Device-Id is missing or invalid`, which the
+controller advice returns as HTTP 400. The dashboard validates this requirement
+on its configured identity and supplies the fixed ID on all external API calls.
+Users do not need to enter a Device ID.
+
+A failed listing request displays its source, page, fixed endpoint, HTTP status,
+and a bounded, sanitized server error message. Credentials are removed before
+message truncation; request dumps and stack traces are omitted. This diagnostic
+can distinguish the Device ID validation from other server-side 400 responses.
+No partial list becomes runnable after an HTTP error.

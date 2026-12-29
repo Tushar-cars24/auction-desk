@@ -207,12 +207,12 @@
     return result;
   }
 
-  function sharedSession(data) {
-    if (!own(data, "session")) return {};
-    if (!record(data.session)) throw new ApiError("Session credentials must be a JSON object.");
-    const result = {};
-    if (own(data.session, "token")) result.token = credential(data.session.token, "Session token", true);
-    if (own(data.session, "deviceId")) result.deviceId = credential(data.session.deviceId, "Session device ID");
+  function sharedSession(data, fixedDeviceId) {
+    if (typeof fixedDeviceId !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(fixedDeviceId)) throw new ApiError("The fixed Device ID configuration is missing or invalid. Reload the dashboard.", 503);
+    const session = own(data, "session") ? data.session : {};
+    if (!record(session)) throw new ApiError("Session credentials must be a JSON object.");
+    const result = { deviceId: fixedDeviceId };
+    if (own(session, "token")) result.token = credential(session.token, "Session token", true);
     return result;
   }
 
@@ -235,6 +235,39 @@
 
   function listingSort() {
     return [{ key: "sort", subItems: [{ key: "1", order: "desc", subTitle: "Cars24 Recommended", title: "Cars24Recommended", label: "Default", default: true }], title: "Sort by", type: "sort" }];
+  }
+
+  function listingErrorDetail(text, secrets) {
+    let body;
+    try { body = JSON.parse(text); } catch (_) { /* Some proxies return plain text. */ }
+    if (body !== undefined) {
+      collectSecrets(body, secrets);
+      const safe = redact(body, secrets);
+      const messages = [];
+      const add = (value) => {
+        if (["string", "number", "boolean"].includes(typeof value) && String(value).trim()
+            && !/<!doctype|<\/?[a-z][^>]*>|(?:^|\n)\s*at\s+[\w.$]+\(/i.test(String(value))) messages.push(String(value));
+      };
+      const fields = (value, depth = 0) => {
+        if (depth > 3) return;
+        if (record(value)) {
+          for (const key of ["message", "error", "title", "detail", "code"]) {
+            const item = value[key];
+            if ((record(item) || Array.isArray(item)) && ["error", "detail"].includes(key)) fields(item, depth + 1);
+            else add(item);
+          }
+          if (record(value.data)) fields(value.data, depth + 1);
+          if (own(value, "errors")) fields(value.errors, depth + 1);
+        }
+        else if (Array.isArray(value)) for (const item of value.slice(0, 10)) fields(item, depth + 1);
+        else add(value);
+      };
+      fields(safe);
+      return [...new Set(messages)].join("; ").replace(/\s+/g, " ").slice(0, 800);
+    }
+    if (/^\s*</.test(text)) return "The API returned a non-JSON error page.";
+    if (/(?:^|\n)\s*at\s+[\w.$]+\(/.test(text)) return "The API returned an error without a safe message.";
+    return redact(text, secrets).replace(/\s+/g, " ").trim().slice(0, 800);
   }
 
   function listingRequest(source, state, session) {
@@ -396,7 +429,7 @@
       data.defaults.verifyTls = true;
       data.defaults.workflow = "auction_only";
       data.defaults.stepDelaySeconds = data.defaults.stepDelaySeconds ?? 1;
-      data.runtime = { ...data.runtime, mode: "browser", version: data.runtime?.version || "1.3.0" };
+      data.runtime = { ...data.runtime, mode: "browser", version: data.runtime?.version || "1.3.1" };
       return data;
     }
 
@@ -410,7 +443,7 @@
       if (typeof workflow !== "string" || !own(WORKFLOWS, workflow) || (over !== (workflow === "over_only"))) throw new ApiError("Choose a supported auction workflow.");
       const overSource = option(data, "overSource", "manual");
       if (over && !OVER_SOURCES.includes(overSource)) throw new ApiError("Choose manual, Live, OCB, Touch & Buy, or all auction over.");
-      const shared = sharedSession(data);
+      const shared = sharedSession(data, bootstrap.defaults.deviceId);
       // Live starts accept string IDs, but every chained workflow later sends a
       // numeric bid/over ID. Reject imprecise IDs before even starting Live.
       const { ids, duplicates } = carIds(option(data, "carIds", ""), workflow === "auction_only" ? data.type : "chain", over ? MAX_OVER_CARS : MAX_CARS);
@@ -471,7 +504,7 @@
       return { cancelled: true };
     }
 
-    async _listingFetch(item, config, cancellation) {
+    async _listingFetch(item, config, cancellation, source, page) {
       if (cancellation.cancelled || this._closed) throw new ApiError("Listing discovery cancelled; no partial list is available.", 409);
       const controller = new AbortController();
       cancellation.controller = controller;
@@ -481,9 +514,17 @@
       try {
         const response = await this._fetch(item.url, { method: "POST", headers: item.headers, body: JSON.stringify(item.payload), mode: "cors", credentials: "omit", redirect: "error", signal: controller.signal });
         if (cancellation.cancelled || this._closed) throw new ApiError("Listing discovery cancelled; no partial list is available.", 409);
-        if (!response.ok) throw new ApiError(`Listing request failed (HTTP ${response.status}); no partial list is available.`);
-        const text = await this._responseText(response, MAX_LISTING_BYTES, true);
+        let text;
+        try { text = await this._responseText(response, MAX_LISTING_BYTES, true); }
+        catch (error) {
+          if (response.ok || cancellation.cancelled || this._closed || timedOut) throw error;
+          throw new ApiError(`${source.toUpperCase()} listing request failed (page ${page}, HTTP ${response.status}, POST ${item.url}); the server error body could not be read; no partial list is available.`);
+        }
         if (cancellation.cancelled || this._closed) throw new ApiError("Listing discovery cancelled; no partial list is available.", 409);
+        if (!response.ok) {
+          const detail = listingErrorDetail(text, config.secrets);
+          throw new ApiError(`${source.toUpperCase()} listing request failed (page ${page}, HTTP ${response.status}, POST ${item.url})${detail ? `: ${detail}` : ""}; no partial list is available.`);
+        }
         try { return JSON.parse(text); } catch (_) { throw new ApiError("Listing returned unreadable JSON; no partial list is available."); }
       } catch (error) {
         if (cancellation.cancelled || this._closed) throw new ApiError("Listing discovery cancelled; no partial list is available.", 409);
@@ -497,9 +538,11 @@
       let cancellation = null;
       try {
         if (!record(data) || !["live", "ocb", "c2d", "all"].includes(data.source)) throw new ApiError("Choose Live, OCB, Touch & Buy, or all listings.");
-        const session = sharedSession(data);
+        const bootstrap = await this.bootstrap();
+        const session = sharedSession(data, bootstrap.defaults.deviceId);
+        collectSecrets(session, secrets);
         if (!session.token) throw new ApiError("Enter the shared session token before fetching auction listings.");
-        const config = { timeoutSeconds: number(option(data, "timeoutSeconds", 30), "Timeout", 1, 120) };
+        const config = { timeoutSeconds: number(option(data, "timeoutSeconds", 30), "Timeout", 1, 120), secrets };
         if (option(data, "verifyTls", true) !== true) throw new ApiError("Browsers always verify server certificates.");
         if (this._closed) throw new ApiError("This browser session has ended. Reload the page to start a new session.", 410);
         if (this._discovery) throw new ApiError("Another listing discovery is running. Cancel it or wait until it finishes.", 409);
@@ -514,7 +557,7 @@
           let total = null, pageSize = null, rowsRead = 0, pages = 0;
           while (true) {
             if (pages >= MAX_LISTING_PAGES) throw new ApiError("Listing exceeded the page limit; no partial list is available.");
-            const body = await this._listingFetch(listingRequest(source, state, session), config, cancellation);
+            const body = await this._listingFetch(listingRequest(source, state, session), config, cancellation, source, state.page);
             const page = listingPage(source, body, state);
             pages++;
             if (total !== null && page.total !== total) throw new ApiError("Listing totals changed while fetching pages. Fetch again before marking auctions over; no partial list is available.");

@@ -106,7 +106,7 @@ class DesktopBoundaryTests(unittest.TestCase):
         secret = "desktop-discovery-synthetic-session"
         body = {"status": 200, "detail": {"other": {"cars": [{"carInfo": {"carId": 123, "appointmentId": 999}}]},
                                               "total": 1, "page_size": 20, "servedTimestamp": 123}}
-        data = {"source": "live", "session": {"token": secret}}
+        data = {"source": "live", "session": {"token": secret, "deviceId": "desktop-test-device"}}
         self.assertEqual(self.call("/api/auction-over/discover", data=data, token=False)[0], 403)
         self.assertEqual(self.call("/api/auction-over/discover/cancel", data={}, token=False)[0], 403)
         with mock.patch.object(self.server.service, "_send", return_value=(200, json.dumps(body), None)) as send:

@@ -16,9 +16,10 @@ for (const preset of presets) {
   preset.carIds = [];
   if (preset.id !== "live") preset.payload.dealer_engine_user = "operator@example.test";
 }
+const fixedDevice = "synthetic-fixed-device";
 const bootstrap = {
   presets,
-  defaults: { baseUrl: origin, bidBaseUrl: origin, verifyTls: true, delaySeconds: 1, timeoutSeconds: 30 },
+  defaults: { deviceId: fixedDevice, baseUrl: origin, bidBaseUrl: origin, verifyTls: true, delaySeconds: 1, timeoutSeconds: 30 },
   runtime: { mode: "browser", version: "1.1.2" },
 };
 const bidBody = {
@@ -88,6 +89,7 @@ test("all three types preview and dispatch exact payloads with the required ID t
       assert.equal(sent.options.redirect, "error");
       assert.ok(sent.options.signal instanceof AbortSignal);
       assert.equal(sent.options.headers["Content-Type"], "application/json");
+      assert.equal(sent.options.headers["X-Device-Id"], fixedDevice);
       assert.equal(Object.keys(sent.options.headers).some((name) => ["user-agent", "cookie", "postman-token", "authorization", "token"].includes(name.toLowerCase())), false);
       if (type === "live") {
         assert.equal(typeof sent.payload.carId, "string");
@@ -441,7 +443,7 @@ test("all auction types execute auction then bid then over for each car with exa
     for (const index of [1, 4]) {
       const sent = seen[index];
       assert.equal(sent.options.headers.Authorization, `Bearer ${sessionToken}`);
-      assert.equal(sent.options.headers["X-Device-Id"], deviceSecret);
+      assert.equal(sent.options.headers["X-Device-Id"], fixedDevice);
       assert.equal(ownHeader(sent.options.headers, "XDeviceId"), false);
       assert.equal(sent.options.headers.Accept, "application/json, text/plain, */*");
       assert.equal(sent.options.headers["Content-Type"], "application/json");
@@ -455,7 +457,7 @@ test("all auction types execute auction then bid then over for each car with exa
       assert.equal(sent.options.redirect, "error");
     }
     for (const index of [2, 5]) {
-      assert.deepEqual(seen[index].options.headers, { "Content-Type": "application/json" });
+      assert.deepEqual(seen[index].options.headers, { "Content-Type": "application/json", "X-Device-Id": fixedDevice });
       assert.deepEqual(seen[index].payload, { carId: index === 2 ? 123 : 456 });
     }
     assert.deepEqual([run.processed, run.succeeded, run.failed], [2, 2, 0]);
@@ -467,13 +469,13 @@ test("all auction types execute auction then bid then over for each car with exa
   }
 });
 
-test("bid-only workflow omits over and optional device ID", async () => {
+test("bid-only workflow omits over and sends the fixed device ID", async () => {
   const seen = [];
   const api = create(async (url, options) => { seen.push({ url, options }); return acceptedStep(url); });
   const started = await api.start(chain({ workflow: "auction_bid", carIds: [123], bid: { token: sessionToken, payload: clone(bidTemplate) } }));
   const run = await complete(api, started.id);
   assert.equal(seen.length, 2);
-  assert.equal(ownHeader(seen[1].options.headers, "X-Device-Id"), false);
+  assert.equal(seen[1].options.headers["X-Device-Id"], fixedDevice);
   assert.equal(ownHeader(seen[1].options.headers, "XDeviceId"), false);
   assert.deepEqual(run.results[0].steps.map((step) => step.step), ["auction", "bid"]);
   assert.equal(run.succeeded, 1);
@@ -509,7 +511,6 @@ test("missing or invalid bid credentials and workflow inputs are rejected before
     chain({ workflow: "wrong" }), chain({ workflow: null }), chain({ stepDelaySeconds: -1 }),
     chain({ stepDelaySeconds: 61 }), chain({ stepDelaySeconds: true }), chain({ bid: [] }),
     chain({ bid: { token: `${sessionToken}\r\nInjected: true`, payload: clone(bidTemplate) } }),
-    chain({ bid: { token: sessionToken, deviceId: "bad\nvalue", payload: clone(bidTemplate) } }),
     chain({ bid: { token: sessionToken, payload: { ...bidTemplate, bidAmount: true } } }),
     chain({ bid: { token: sessionToken, payload: { ...bidTemplate, oneClickBuy: "true" } } }),
     chain({ bid: { token: sessionToken, payload: {} } }),
@@ -530,7 +531,6 @@ test("invalid ASCII, embedded-space and oversized credentials are rejected befor
     { token: "synthetic credential with spaces", payload: clone(bidTemplate) },
     { token: "synthetic-é-credential", payload: clone(bidTemplate) },
     { token: "x".repeat(16385), payload: clone(bidTemplate) },
-    { token: sessionToken, deviceId: "d".repeat(16385), payload: clone(bidTemplate) },
   ]) {
     const response = await call(api, "/api/runs", chain({ bid }));
     assert.equal(response.status, 400);
@@ -832,7 +832,7 @@ test("manual auction over previews deduplicated numeric requests, dry runs offli
   for (const sent of requests) {
     assert.equal(sent.url, origin + "/v1/auction/trigger/over");
     assert.equal(sent.options.headers.Authorization, `Bearer ${sharedCredential}`);
-    assert.equal(sent.options.headers["X-Device-Id"], sharedDevice);
+    assert.equal(sent.options.headers["X-Device-Id"], fixedDevice);
     assert.deepEqual(Object.keys(sent.body), ["carId"]);
     assert.equal(typeof sent.body.carId, "number");
   }
@@ -870,7 +870,7 @@ test("one shared session token overrides legacy bid and advanced credentials for
   for (const request of requests) {
     assert.deepEqual(Object.keys(request.options.headers).filter((name) => name.toLowerCase() === "authorization"), ["Authorization"]);
     assert.equal(request.options.headers.Authorization, `Bearer ${sharedCredential}`);
-    assert.equal(request.options.headers["X-Device-Id"], sharedDevice);
+    assert.equal(request.options.headers["X-Device-Id"], fixedDevice);
   }
   assert.equal(requests[1].body.tokenNo, sharedCredential);
   const snapshot = JSON.stringify([preview, run, api.listRuns()]);
@@ -907,7 +907,7 @@ test("Live discovery follows every page and forwards source timestamps without h
   assert.equal(requests[1].body.served_time_stamp, 123000);
   assert.equal(requests[1].body.auction_id_offset, "next-offset");
   assert.equal(requests[0].options.headers.Authorization, `Bearer ${sharedCredential}`);
-  assert.equal(requests[0].options.headers["X-Device-Id"], sharedDevice);
+  assert.equal(requests[0].options.headers["X-Device-Id"], fixedDevice);
   assert.equal(api.listRuns().length, 0);
   assert.equal(JSON.stringify(result).includes(sharedCredential), false);
 });
@@ -1076,4 +1076,67 @@ test("ending the session cancels listing discovery and never sends later source 
   assert.equal((await pending).status, 409);
   assert.equal(requests, 1);
   assert.equal(signal.aborted, true);
+});
+
+test("all listing modes send the configured fixed Device ID and ignore missing or overridden inputs", async () => {
+  const requests = [];
+  const api = create(async (url, options) => { requests.push(options); return jsonReply(url.includes("c24-bff") ? touchPage([]) : catalogPage([])); });
+  for (const source of ["live", "ocb", "c2d", "all"]) {
+    for (const deviceId of [undefined, "", "short", "unsafe/device", "other-device", "x".repeat(129)]) {
+      const session = { token: sharedCredential, ...(deviceId === undefined ? {} : { deviceId }) };
+      assert.equal((await api.discover(discoveryInput(source, { session }))).complete, true);
+    }
+  }
+  assert.equal(requests.length, 36);
+  assert.ok(requests.every((item) => item.headers["X-Device-Id"] === fixedDevice));
+});
+
+test("a missing fixed Device ID in bootstrap blocks listing requests instead of sending a missing header", async () => {
+  let requests = 0;
+  const data = clone(bootstrap); delete data.defaults.deviceId;
+  const api = new AuctionDeskBrowserAPI({ bootstrap: data, fetchImpl: async () => { requests++; return jsonReply(catalogPage([])); } });
+  const response = await call(api, "/api/auction-over/discover", discoveryInput("live"));
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /fixed Device ID configuration/);
+  assert.equal(requests, 0);
+});
+
+test("listing HTTP errors show the failing source, page, endpoint and sanitized server validation message", async () => {
+  let requests = 0;
+  const api = create(async () => {
+    requests++;
+    if (requests === 1) return jsonReply(catalogPage([123]));
+    return jsonReply({ code: 400, message: `X-Device-Id is missing or invalid; echo ${sharedCredential} ${sharedDevice}`,
+      data: { detail: { message: "Nested validation detail", request: { value: "private-nested-request" } } },
+      authorization: "Bearer server-secret-never-display", request: { secret: "private-request-dump" }, stackTrace: "private-stack-trace" }, 400);
+  });
+  const response = await call(api, "/api/auction-over/discover", discoveryInput("all", { session: { token: `Bearer ${sharedCredential}`, deviceId: sharedDevice } }));
+  const body = await response.json();
+  assert.equal(response.status, 400);
+  assert.match(body.error, /OCB listing request failed.*page 1.*HTTP 400/);
+  assert.match(body.error, /https:\/\/catalog-service-stage\.qac24svc\.dev\/v2\/catalog/);
+  assert.match(body.error, /X-Device-Id is missing or invalid/);
+  assert.match(body.error, /Nested validation detail/);
+  for (const value of [sharedCredential, sharedDevice, "server-secret-never-display", "private-request-dump", "private-nested-request", "private-stack-trace"]) assert.equal(body.error.includes(value), false);
+  assert.equal(Object.hasOwn(body, "carIds"), false);
+  assert.equal(requests, 2);
+  assert.deepEqual(api.listRuns(), []);
+});
+
+test("listing error details redact before clipping and retain HTTP context for HTML or oversized error bodies", async () => {
+  const cases = [
+    [jsonReply({ message: "x".repeat(790) + sharedCredential + "z".repeat(2000) }, 400), 400],
+    [new Response("<html>private proxy page</html>", { status: 502 }), 502],
+    [new Response("x".repeat(2 * 1024 * 1024 + 1), { status: 400 }), 400],
+  ];
+  for (const [reply, status] of cases) {
+    const api = create(async () => reply);
+    const response = await call(api, "/api/auction-over/discover", discoveryInput("live"));
+    const body = await response.json();
+    assert.match(body.error, new RegExp(`LIVE listing request failed.*page 1.*HTTP ${status}`));
+    assert.ok(body.error.length < 1200);
+    assert.equal(body.error.includes(sharedCredential.slice(0, 8)), false);
+    assert.equal(body.error.includes("private proxy page"), false);
+    assert.equal(Object.hasOwn(body, "carIds"), false);
+  }
 });

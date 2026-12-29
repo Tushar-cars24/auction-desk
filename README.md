@@ -33,12 +33,12 @@ manually from the repository's Actions tab. In **Settings > Pages**, select
 See [the GitHub Pages guide](docs/github-pages.md) for deployment, local preview,
 API requirements, and troubleshooting.
 
-Version 1.3.0 uses `https://auction-service-stage.qac24svc.dev` for all three
+Version 1.3.1 uses `https://auction-service-stage.qac24svc.dev` for all three
 auction types. Live keeps `/internal/v1/auction`; OCB and Touch & Buy use
 `https://auction-service-stage.qac24svc.dev/v1/requestBid`.
 To update an existing browser tab, finish the
 active queue and export results, then hard reload with Command+Shift+R on Mac or
-Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.3.0** and Review
+Ctrl+Shift+R on Windows. Check that the sidebar shows **v1.3.1** and Review
 requests shows the service host. Saved settings that use the old
 `auction-api-stage.qac24svc.dev` default migrate to the new default; custom
 origins remain available in Connection settings.
@@ -69,10 +69,12 @@ Each type remembers its selection and settings in this tab's memory.
 | Run auction, place bid and mark over | Start, bid, then call mark over after confirmed bid success. |
 
 For either bid workflow, set a positive bid amount and paste your current token
-into **Session token** beside the app badge. The optional **Device ID** is sent as `X-Device-Id` when
-provided. Credentials remain in memory for the current session. The shared token
-is used for all external API Authorization headers and for the bid `tokenNo` field; it is redacted
-from review, results, and exports. No token is included in the public site.
+into **Session token** beside the app badge. The configured fixed Device ID is
+sent as `X-Device-Id` on every external API request. Its single source is
+`DEFAULT_DEVICE_ID` in `backend.py`; browser builds receive it through bootstrap
+defaults. The field is read-only, and per-request device overrides are ignored.
+The token remains in session memory and is redacted from review, results, and
+exports. No login token is included in the public site.
 
 **Review requests** shows every planned step. Dry runs simulate all selected
 steps without auction API traffic and can run without a token. Real bid workflows
@@ -96,7 +98,8 @@ car IDs. Fetching a list does not close any auction.
 Paste a current dealer access token once in **Session token** beside the app
 badge. It is shared across running auctions, bids, listings, and mark-over
 requests. Manual mark-over can use the API without a token when permitted by the
-service; automatic listing requires one. Changing the token or listing selection
+service; automatic listing requires one. The fixed Device ID is supplied
+automatically for all listing modes and mark-over requests. Changing the token or listing selection
 invalidates the fetched list and its review. Ending the session clears it.
 
 Review the full ID list, then choose **Dry run** or **Run workflow**. Each actual

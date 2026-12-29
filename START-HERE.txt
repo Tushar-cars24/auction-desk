@@ -1,13 +1,13 @@
 AUCTION DESK - SHARE AND START
 
-VERSION 1.3.0
+VERSION 1.3.1
 
 WORKFLOW AND ROUTE UPDATE
 All three types use https://auction-service-stage.qac24svc.dev. Live keeps
 /internal/v1/auction; OCB and Touch & Buy now use /v1/requestBid.
 Finish any active queue and export results,
 then hard reload the browser dashboard: Command+Shift+R on Mac or Ctrl+Shift+R
-on Windows. Check the sidebar shows v1.3.0 and Review requests shows this host.
+on Windows. Check the sidebar shows v1.3.1 and Review requests shows this host.
 Saved settings using the old auction-api-stage.qac24svc.dev default migrate to
 the service host. Custom origins remain available in Connection settings.
 
@@ -22,7 +22,8 @@ Each auction type has three workflow choices:
 3. Run auction, place bid and mark over.
 
 Bid workflows need a positive bid amount and your current dealer access token.
-Paste it once into Session token beside the app badge; Device ID is optional.
+Paste it once into Session token beside the app badge. The configured fixed
+Device ID is sent automatically with every external API call.
 The same session token is used across the dashboard. No token is included in
 this site.
 Real runs require the token before starting any auction; dry runs do not.
@@ -50,7 +51,8 @@ car will be accepted; inspect each response for the auction's business outcome.
 AUCTION OVER
 Open Auction over in the sidebar. Choose Manual, Live, OCB, Touch & Buy, or All.
 Manual accepts single or bulk car IDs. The listing modes need the shared token;
-select Fetch auctions, then inspect the collected IDs before reviewing a run.
+The fixed Device ID is included automatically; no device entry is needed.
+Select Fetch auctions, then inspect the collected IDs before reviewing a run.
 All collects all three listings and removes duplicates. A failed or incomplete
 listing fetch cannot be run. No auction is closed while fetching listings.
 Use Review requests, then Dry run or Run workflow. Results appear in the shared

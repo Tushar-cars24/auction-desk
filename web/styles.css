@@ -242,3 +242,6 @@ td{font-size:13px}
 @media(max-width:1300px){.topbar{align-items:flex-start}.topbar-right{flex:1}.session-token-field{width:225px}}
 @media(max-width:850px){.topbar{display:block}.topbar-right{justify-content:flex-start;margin-top:10px}.session-controls{flex:1}.session-token-field{flex:1;width:auto;max-width:380px}.topbar-right .avatar{display:none}.sidebar nav{overflow-x:auto}}
 @media(max-width:560px){.topbar-right{gap:10px}.session-controls{flex-basis:100%;order:1}.session-token-field{max-width:none}.session-options{font-size:14px}.session-device-field{right:0}.topbar .breadcrumb{display:none}.topbar-right{margin-top:0}.topbar{padding-top:10px;padding-bottom:13px}.topbar-right .local-tag{margin-right:auto}.over-fetch-actions .button{flex:1}.over-source-summary>div{gap:12px}.over-source-summary dd{max-width:60%;text-align:right}}
+
+/* Preserve readable, sanitized multi-line listing diagnostics. */
+#over-error{white-space:pre-wrap}

@@ -105,7 +105,7 @@ class AuctionOverTests(unittest.TestCase):
         with mock.patch.object(self.service, "_send", side_effect=self.reply(TOKEN)):
             run = self.complete(self.service.start(self.over()))
         self.assertEqual(self.sent[0]["headers"]["Authorization"], "Bearer " + TOKEN)
-        self.assertEqual(self.sent[0]["headers"]["X-Device-Id"], DEVICE)
+        self.assertEqual(self.sent[0]["headers"]["X-Device-Id"], backend.DEFAULT_DEVICE_ID)
         public = json.dumps([self.service.preview(self.over()), self.service.list_runs(), self.service.get_run(run["id"])])
         for secret in (TOKEN, DEVICE):
             self.assertNotIn(secret, public)
@@ -123,12 +123,14 @@ class AuctionOverTests(unittest.TestCase):
             data = {"type": kind, "workflow": "auction_bid_over", "carIds": [101], "stepDelaySeconds": 0,
                     "session": {"token": "Bearer " + TOKEN, "deviceId": DEVICE},
                     "bid": {"token": "old-token", "deviceId": "old-device"},
-                    "headers": {"authorization": "Bearer old-advanced", "Content-Type": "application/json"}}
+                    "headers": {"authorization": "Bearer old-advanced", "x-device-id": "old-header-device", "Content-Type": "application/json"}}
             with mock.patch.object(self.service, "_send", side_effect=send):
                 run = self.complete(self.service.start(data))
             self.assertEqual(run["succeeded"], 1)
             self.assertEqual(len(requests), 3)
             self.assertTrue(all(r["headers"]["Authorization"] == "Bearer " + TOKEN for r in requests))
+            self.assertTrue(all(r["headers"]["X-Device-Id"] == backend.DEFAULT_DEVICE_ID for r in requests))
+            self.assertTrue(all(sum(key.lower() == "x-device-id" for key in r["headers"]) == 1 for r in requests))
             self.assertTrue(all(sum(k.lower() == "authorization" for k in r["headers"]) == 1 for r in requests))
             self.assertEqual(requests[1]["payload"]["tokenNo"], TOKEN)
 
@@ -159,7 +161,7 @@ class AuctionOverTests(unittest.TestCase):
                 self.service.discover(self.discover(source=source))
             sent = self.sent[-1]
             self.assertEqual(sent["headers"]["Authorization"], "Bearer " + TOKEN)
-            self.assertEqual(sent["headers"]["X-Device-Id"], DEVICE)
+            self.assertEqual(sent["headers"]["X-Device-Id"], backend.DEFAULT_DEVICE_ID)
             self.assertEqual(sent["headers"]["versionCode"], "472")
             if source == "live":
                 self.assertEqual(sent["payload"]["tab_name"], "bidding")
@@ -229,6 +231,58 @@ class AuctionOverTests(unittest.TestCase):
                 with self.subTest(extra=extra), self.assertRaises(ValueError):
                     self.service.discover(self.discover(**extra))
         send.assert_not_called()
+
+    def test_listing_device_is_fixed_for_missing_invalid_and_overridden_inputs(self):
+        supplied = (None, "", "short", "unsafe/device", "device with spaces", "ünique-id", "a" * 129, False)
+        def reply(req, config):
+            self.sent.append(copy.deepcopy(req))
+            body = c2d([]) if req["url"] == catalog.C2D_URL else legacy([])
+            return 200, json.dumps(body), None
+        for source in ("live", "ocb", "c2d", "all"):
+            for device in supplied:
+                self.sent.clear()
+                session = {"token": TOKEN}
+                if device is not None:
+                    session["deviceId"] = device
+                with self.subTest(source=source, device=device), mock.patch.object(self.service, "_send", side_effect=reply):
+                    self.assertTrue(self.service.discover(self.discover(source=source, session=session))["complete"])
+                self.assertTrue(all(req["headers"]["X-Device-Id"] == backend.DEFAULT_DEVICE_ID for req in self.sent))
+        for device in supplied:
+            with self.subTest(invalid_config=device), self.assertRaisesRegex(ValueError, "Device ID"):
+                catalog.validate_listing_device("live", device)
+        self.assertEqual(self.service.bootstrap()["defaults"]["deviceId"], backend.DEFAULT_DEVICE_ID)
+
+    def test_c2d_uses_fixed_device_when_caller_omits_it(self):
+        with mock.patch.object(self.service, "_send", side_effect=self.reply(c2d([101]))):
+            result = self.service.discover(self.discover(source="c2d", session={"token": TOKEN}))
+        self.assertEqual(result["carIds"], ["101"])
+        self.assertEqual(self.sent[0]["headers"]["X-Device-Id"], backend.DEFAULT_DEVICE_ID)
+
+    def test_listing_http_error_reports_source_endpoint_page_and_redacted_reason(self):
+        body = {"message": "X-Device-Id is missing or invalid " + TOKEN,
+                "data": {"detail": {"message": "device " + DEVICE, "code": 400,
+                                     "request": {"value": "private-request-marker"}}},
+                "headers": {"marker": "private-header-marker"},
+                "stackTrace": "private-stack-marker"}
+        with mock.patch.object(self.service, "_send", return_value=(400, json.dumps(body), "HTTP 400")):
+            with self.assertRaises(ValueError) as caught:
+                self.service.discover(self.discover())
+        message = str(caught.exception)
+        for expected in ("LIVE", "page 1", "HTTP 400", catalog.CATALOG_URL, "X-Device-Id is missing or invalid", "[REDACTED]"):
+            self.assertIn(expected, message)
+        for private in (TOKEN, DEVICE, "private-request-marker", "private-header-marker", "private-stack-marker"):
+            self.assertNotIn(private, message)
+        self.assertIsNone(self.service._discovery)
+
+    def test_listing_error_details_are_redacted_before_clipping_and_skip_html(self):
+        body = json.dumps({"message": "x" * 790 + TOKEN + " suffix"})
+        detail = backend._listing_error_detail(body, {TOKEN, DEVICE})
+        self.assertLessEqual(len(detail), 800)
+        self.assertNotIn(TOKEN, detail)
+        self.assertNotIn(TOKEN[:12], detail)
+        self.assertEqual(backend._listing_error_detail("<html><body>private error page</body></html>", {TOKEN}), "")
+        self.assertEqual(backend._listing_error_detail("Request denied: " + TOKEN, {TOKEN}), "Request denied: [REDACTED]")
+        self.assertEqual(backend._listing_error_detail(json.dumps({"errors": [{"message": "Invalid device", "request": {"private": "hidden"}}]}), {TOKEN}), "Invalid device")
 
     def test_listing_errors_restrictions_and_unsupported_shapes_never_return_partial_ids(self):
         malformed = [
