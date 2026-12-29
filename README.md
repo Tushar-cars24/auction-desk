@@ -144,20 +144,39 @@ execution on a Windows device remains unverified.
 
 ## Create stage appointments
 
-On GitHub Pages, open **Create new appointment** and connect with your CARS24
-email and a fine-grained GitHub token restricted to the private
-`CSPL-CARS24/c2b-inspection-service` repository. Grant **Contents: Read and
-write** so the dashboard can submit a request branch and read the result. Use
-your organization's approval process if required. The token stays in this tab's
-memory and is sent only to GitHub. Stage credentials stay in the private
-Actions runner.
+The GitHub Pages dashboard creates appointments through a small helper on your
+computer. It asks for no GitHub token and the public site holds no credentials.
 
-Choose **Check availability** to run a read-only plan, then **Create appointments**
-to submit the reviewed batch. The browser displays the appointment IDs, car IDs,
-QC status, and Viz status when the private run returns the result. Use **Refresh
-Viz status** to check again without creating another appointment. Hosted batches
-follow the stage runner's existing limit of 25 per request. This tab can recover
-its latest request after a reload when you reconnect with the same GitHub account.
+1. Keep a checkout of the private `CSPL-CARS24/c2b-inspection-service` harness at
+   `~/Desktop/c2b-stage-harness`, on a branch that has
+   `tools/dashboard_appointments.py` (`codex/auction-desk-stage-runner` has it).
+   Your computer's git login must be able to push to that repository.
+2. In this folder, run the helper and keep it open:
+
+   ```sh
+   python3 appointment_helper.py
+   ```
+
+3. Open the dashboard in Chrome, choose **Create new appointment**, then
+   **Connect**. Choose **Allow** when Chrome asks to let the site reach apps on
+   this device.
+
+**Check availability** reads the stage slots and writes nothing. **Create
+appointments** books the reviewed batch and takes it through QC. The page then
+shows the appointment IDs, car IDs, QC status, and Viz status.
+
+When this computer has the stage lead-service and PHP credentials, the harness
+books directly. Otherwise the helper pushes a request branch with your git login,
+and the private Actions runner books the batch with its own stage credentials.
+The runner checks the slots again first and books nothing if they changed. It
+accepts up to 25 appointments per batch. If the helper closes during a batch, the
+runner carries on and the helper picks the result up when you start it again.
+
+The helper listens on `127.0.0.1:47824` only, answers only the published
+dashboard's origin, and exposes only the appointment routes. Every appointment is
+recorded under the CARS24 email from `C2B_STAGE_EMAIL` or the harness checkout's
+Git configuration. To try a local build of the site, add
+`--preview-origin http://localhost:8000`.
 
 ### Local desktop
 
@@ -172,7 +191,7 @@ path of the `python3` that works with the harness if you have multiple installat
 Set `C2B_STAGE_EMAIL` to your CARS24 email in the launcher environment or use
 the CARS24 email in the harness checkout's Git configuration. Exact-slot
 bookings and QC use the harness's configured stage lead-service and PHP
-credentials. Vehicles outside its saved catalogue profiles also need the stage
+credentials, or the private Actions runner when this computer has none. Vehicles outside its saved catalogue profiles also need the stage
 vehicle catalogue credential. Configure those through the harness's existing
 credential setup or in the launcher environment. The form never receives them.
 

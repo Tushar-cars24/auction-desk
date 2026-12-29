@@ -65,6 +65,8 @@ class StageAppointmentTests(unittest.TestCase):
         (self.root / "tools").mkdir()
         (self.root / "tools" / "dashboard_appointments.py").write_text(FAKE_HARNESS, encoding="utf-8")
         (self.root / "c2b-stage").touch()
+        (self.root / "harness").mkdir()
+        (self.root / "harness" / "config.py").write_text("def secret(name): return 'configured'\n")
         fixtures = self.root / "fixtures" / "stage"
         fixtures.mkdir(parents=True)
         (fixtures / "dashboard-presets.json").write_text(json.dumps({"lajpat-nagar-swift-qc": PRESET_INFO}))

@@ -1,4 +1,4 @@
-"""Run the separate C2B stage harness from the private desktop launcher."""
+"""Run the separate C2B stage harness for the desktop launcher and the GitHub Pages helper."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ import threading
 import time
 from uuid import uuid4
 
+from stage_runner import CREATE_TIMEOUT, MAX_BATCH, PLAN_TIMEOUT, RunnerError, StageRunner, run_url
+
 
 VEHICLE_FIELDS = ("make", "makeId", "model", "modelId", "variant", "variantId", "year")
 REPORT_FIELDS = ("registrationStateId", "insuranceType", "carRegion")
@@ -22,6 +24,13 @@ FORM_FIELDS = MANUAL_FIELDS | {"count", "workers", "location", "slotTime"}
 PREFILL_ID = "lajpat-nagar-swift-qc"
 PREFILL_FIELDS = {"preset", "count", "workers"}
 JOB_ID = re.compile(r"[0-9a-f]{32}")
+# Stage credentials an exact-slot booking through QC needs. Without both, the private runner creates the batch.
+CREDENTIAL_CHECK = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from harness import config
+print(all(config.secret(name) for name in ("LEAD_SERVICE_BASIC", "INS_ENGINE_AUTHORIZATION")))
+"""
 OPERATOR_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@cars24\.com")
 
 
@@ -48,6 +57,7 @@ class AppointmentJobs:
         self.jobs = self.state / "auction-desk"
         self.python = shutil.which(python or os.environ.get("C2B_STAGE_PYTHON") or "python3")
         self.script = self.harness / "tools" / "dashboard_appointments.py"
+        self.runner = StageRunner(self.harness)
         self.plan_lock = threading.Lock()
         self.reviewed = None
         self.operator = self._operator() if self.script.is_file() else ""
@@ -86,15 +96,25 @@ class AppointmentJobs:
                       location=preset["location"], slotTime=preset.get("slotTime", ""))
         return {"id": PREFILL_ID, "fields": fields}
 
+    def _local_credentials(self):
+        """Report whether this computer holds the stage credentials. Their values never leave the harness."""
+        try:
+            process = subprocess.run([self.python, "-I", "-c", CREDENTIAL_CHECK, str(self.harness)], text=True,
+                                     capture_output=True, check=False, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return process.stdout.strip() == "True"
+
     def config(self):
         unavailable = self._setup_error()
         if unavailable:
             return {"available": False, "message": unavailable}
-        return {
-            "available": True, "canCreate": bool(self.operator),
-            "message": "" if self.operator else "Set C2B_STAGE_EMAIL to your CARS24 email and restart the launcher to create appointments.",
-            "prefill": self._prefill(),
-        }
+        message = "" if self.operator else "Set C2B_STAGE_EMAIL to your CARS24 email, then restart to create appointments."
+        result = {"available": True, "prefill": self._prefill()}
+        if not self._local_credentials():
+            message = message or self.runner.setup_error() or ""
+            result["maxCount"] = MAX_BATCH
+        return {**result, "canCreate": not message, "message": message}
 
     def _run(self, payload, *args, timeout=None, lease=None):
         interpreter_path = str(Path(self.python).parent)
@@ -176,7 +196,7 @@ class AppointmentJobs:
         if error := self._setup_error():
             raise RuntimeError(error)
         if not self.operator:
-            raise ValueError("Set C2B_STAGE_EMAIL to your CARS24 email on the launcher.")
+            raise ValueError("Set C2B_STAGE_EMAIL to your CARS24 email, then restart to create appointments.")
         directory = self.jobs / plan_id
         with self.plan_lock:
             if directory.is_dir():
@@ -186,6 +206,12 @@ class AppointmentJobs:
             _, _, payload, plan = self.reviewed
             if plan["planned"] != plan["requested"]:
                 raise ValueError("There are too few available slots for this batch. Adjust the count or booking location.")
+            local = self._local_credentials()
+            if not local:
+                if error := self.runner.setup_error():
+                    raise RuntimeError(error)
+                if plan["requested"] > MAX_BATCH:
+                    raise ValueError(f"Create up to {MAX_BATCH} appointments at a time through the stage runner.")
             lease = self._claim()
             try:
                 directory.mkdir(mode=0o700)
@@ -193,7 +219,7 @@ class AppointmentJobs:
             except OSError:
                 lease.close()
                 raise
-            self._start(lease, self._create, directory, payload, plan)
+            self._start(lease, self._create if local else self._create_remote, directory, payload, plan)
         return self.get(plan_id)
 
     def _create(self, lease, directory, payload, plan):
@@ -205,6 +231,60 @@ class AppointmentJobs:
                 result.update(status="INTERRUPTED", error="The harness stopped before returning a result. Check any in-flight bookings before retrying.")
             result.setdefault("requested", plan["requested"])
             write_json(directory / "job.json", result)
+
+    def _create_remote(self, lease, directory, payload, plan):
+        """Book through the private runner. It checks the slots again before it accepts a batch."""
+        with lease:
+            job_id = directory.name
+            job = {"status": "RUNNING", "rows": [], "requested": plan["requested"], "runUrl": run_url(job_id)}
+            # The runner sets these itself and refuses requests that supply them.
+            fields = {key: value for key, value in payload.items() if key not in ("action", "until", "verifyViz")}
+            request = self.runner.request("plan", self.operator, payload=fields)
+            job["remote"] = {"operation": "plan", "requestId": request["requestId"]}
+            write_json(directory / "job.json", job)
+            submitted = False
+            try:
+                self.runner.submit(job_id, request, "c2b-stage request: appointment plan", start=True)
+                checked = self.runner.wait(job_id, request["requestId"], PLAN_TIMEOUT)
+                if not checked:
+                    raise RunnerError("The stage runner did not check the slots in time.")
+                if checked["status"] != "PLANNED":
+                    raise RunnerError(checked.get("error") or "The stage runner could not plan this batch.")
+                if checked.get("planned") != plan["requested"] or checked.get("slots") != plan.get("slots"):
+                    raise RunnerError("The available slots changed after your review. Check availability again.")
+                request = self.runner.request("create", self.operator, previous=request["requestId"])
+                job["remote"] = {"operation": "create", "requestId": request["requestId"]}
+                write_json(directory / "job.json", job)
+                submitted = True
+                self.runner.submit(job_id, request, f"c2b-stage request: batch of {plan['requested']}")
+            except RunnerError as exc:
+                if submitted:
+                    job.update(status="INTERRUPTED", error=f"{exc} Check the Actions run before retrying.")
+                else:
+                    job.update(status="FAIL", error=f"{exc} Nothing was booked.")
+                write_json(directory / "job.json", job)
+                self.runner.forget(job_id)
+                return
+            self._finish_remote(directory, job)
+
+    def _finish_remote(self, directory, job):
+        result = self.runner.wait(directory.name, job["remote"]["requestId"], CREATE_TIMEOUT)
+        job.update(result or {"status": "INTERRUPTED", "error": "The stage runner did not finish in time. Check its Actions run before retrying."})
+        write_json(directory / "job.json", job)
+        self.runner.forget(directory.name)
+
+    def _resume_remote(self, lease, directory, job):
+        """Pick up a batch the runner kept working on while this helper was closed. This only reads."""
+        with lease:
+            try:
+                sent = job["remote"]["operation"] == "create" and self.runner.submitted(directory.name, job["remote"]["requestId"])
+            except RunnerError:
+                return  # Offline. The next status check tries again.
+            if sent:
+                self._finish_remote(directory, job)
+                return
+            job.update(status="INTERRUPTED", error="The helper closed before this batch was submitted. Nothing was booked.")
+            write_json(directory / "job.json", job)
 
     def get(self, job_id=None):
         if job_id is None:
@@ -223,14 +303,20 @@ class AppointmentJobs:
             checkpoint = read_json(directory / "checkpoint.json")
             if checkpoint:
                 job.update(checkpoint)
-            if not busy and job["status"] == "RUNNING":
+            if not busy and "remote" in job:
+                try:
+                    self._start(self._lease(), self._resume_remote, directory, job)
+                except BlockingIOError:
+                    pass  # Another request resumed it first.
+                busy = True
+            elif not busy and job["status"] == "RUNNING":
                 job.update(status="INTERRUPTED", error="The job stopped before completion. Check any in-flight bookings before retrying.")
         rows = []
         for row in job.get("rows", []):
             viz = row.get("viz", {})
             rows.append({**{key: row.get(key) for key in ("index", "appointmentId", "carId", "status", "reached", "error")},
                          "viz": {"status": viz.get("status", "NOT_CHECKED"), "fields": viz.get("fields", [])}})
-        return {**{key: job[key] for key in ("status", "requested", "planned", "unallocated", "unstarted", "inFlight", "error", "vizError") if key in job},
+        return {**{key: job[key] for key in ("status", "requested", "planned", "unallocated", "unstarted", "inFlight", "error", "vizError", "runUrl") if job.get(key) is not None},
                 "id": job_id, "busy": busy, "rows": rows}
 
     def refresh_viz(self, job_id):

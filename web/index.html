@@ -129,13 +129,11 @@
           <p id="appointment-availability" class="notice info" role="status" hidden></p>
           <div id="appointment-error" class="notice error" role="alert" hidden></div>
           <form id="appointment-connect" class="panel" hidden>
-            <div class="panel-heading"><h2>Connect to the stage runner</h2></div>
+            <div class="panel-heading"><h2>Start the appointment helper</h2></div>
             <div class="panel-body">
-              <div class="field-grid">
-                <div class="field"><label for="appointment-email">CARS24 email</label><input id="appointment-email" type="email" autocomplete="email" placeholder="you@cars24.com" required></div>
-                <div class="field"><label for="appointment-github-token">Fine-grained GitHub token</label><input id="appointment-github-token" type="password" autocomplete="off" spellcheck="false" required></div>
-              </div>
-              <p class="field-hint">Use a token limited to the private <code>CSPL-CARS24/c2b-inspection-service</code> repository with Contents read and write. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Create a GitHub token</a>.</p>
+              <p>Appointments are created through a small helper on your computer. Run this in your Auction Desk folder and keep it open:</p>
+              <p><code>python3 appointment_helper.py</code></p>
+              <p class="field-hint">Use Chrome. When it asks to let this site reach apps on this device, choose Allow.</p>
               <div class="settings-actions"><button id="appointment-connect-button" type="submit" class="button primary">Connect</button></div>
             </div>
           </form>

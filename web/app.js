@@ -331,11 +331,12 @@
   async function loadAppointments() {
     if (!appointments.config) {
       if (browserMode && !hostedAppointments) {
-        notice("appointment-availability", "Reload the dashboard to load the stage runner.", "info");
+        notice("appointment-availability", "Reload the dashboard to load appointment creation.", "info");
         return;
       }
       const config = await json("/api/appointments/config");
-      appointments.config = config;
+      // Ask again next time while the helper is not ready.
+      appointments.config = config.available ? config : null;
       notice("appointment-availability", config.message, "info");
       $("appointment-form").hidden = !config.available;
       $("appointment-connect").hidden = !hostedAppointments || config.available;
@@ -353,29 +354,24 @@
       }
       appointmentButtons();
     }
-    if (appointments.config.available) await pollAppointments();
+    if (appointments.config) await pollAppointments();
   }
   async function connectAppointments(event) {
     event.preventDefault();
-    const input = $("appointment-github-token");
+    $("appointment-connect-button").disabled = true;
+    notice("appointment-error", "");
     try {
-      $("appointment-connect-button").disabled = true;
-      notice("appointment-error", "");
-      await json("/api/appointments/connect", { email: $("appointment-email").value, token: input.value });
-      appointments.config = null;
       await loadAppointments();
+      if (!appointments.config) notice("appointment-error", "Could not reach the appointment helper. Check that it is running and that Chrome allows this site to reach apps on this device.", "error");
     } catch (error) { notice("appointment-error", error.message, "error"); }
-    finally {
-      input.value = "";
-      $("appointment-connect-button").disabled = false;
-    }
+    finally { $("appointment-connect-button").disabled = false; }
   }
   async function reviewAppointments(event) {
     event.preventDefault();
     const payload = appointmentPayload();
     clearAppointmentPlan();
     await appointmentRequest(async () => {
-      if (hostedAppointments) notice("appointment-availability", "Checking slot availability through GitHub Actions…", "info");
+      if (hostedAppointments) notice("appointment-availability", "Checking slot availability on stage…", "info");
       let plan;
       try { plan = await json("/api/appointments/plan", payload); }
       finally { if (hostedAppointments) notice("appointment-availability", ""); }
@@ -473,7 +469,7 @@
       return tr;
     }));
     $("appointment-results").hidden = false;
-    if (job.busy && !appointments.timer) appointments.timer = setInterval(pollAppointments, hostedAppointments ? 8000 : 1800);
+    if (job.busy && !appointments.timer) appointments.timer = setInterval(pollAppointments, 1800);
     if (!job.busy && appointments.timer) {
       clearInterval(appointments.timer);
       appointments.timer = null;
@@ -906,8 +902,6 @@
       await json("/api/shutdown", {});
       state.stopped = true;
       clearSessionCredentials();
-      hostedAppointments?.disconnect();
-      $("appointment-github-token").value = "";
       clearInterval(state.poll); state.poll = null;
       clearInterval(appointments.timer); appointments.timer = null;
       for (const control of document.querySelectorAll("button,input,textarea,select")) control.disabled = true;

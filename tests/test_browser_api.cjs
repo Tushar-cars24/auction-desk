@@ -10,70 +10,27 @@ const vm = require("node:vm");
 const { webcrypto } = require("node:crypto");
 const { AuctionDeskBrowserAPI } = require("../web/browser-api.js");
 
-test("hosted appointments send the approved plan to the private runner and refresh Viz without rebooking", async () => {
-  const calls = [], writes = [];
-  const stored = new Map();
-  const fakeToken = "github_pat_browser_test";
-  const saved = { id: 1, appointmentId: "10011112223", carId: 455364, status: "PASS", reached: "qc-done", viz: { status: "PENDING" } };
-  const preset = "lajpat-nagar-swift-qc";
-  let request, result, serial = 0;
-  const asContents = (data) => ({ sha: "file-version", content: Buffer.from(JSON.stringify(data)).toString("base64") });
-  const client = new HostedAppointments({
-    makeId: () => (++serial).toString(16).padStart(32, "0"),
-    sleep: async () => {},
-    storage: { getItem: (key) => stored.get(key), setItem: (key, value) => stored.set(key, value) },
-    fetcher: async (address, options) => {
-      const url = new URL(address);
-      calls.push(url);
-      assert.equal(url.origin, "https://api.github.com");
-      assert.equal(options.redirect, "error");
-      assert.equal(options.headers.Authorization, "Bearer " + fakeToken);
-      if (url.pathname === "/user") return Response.json({ id: 123 });
-      assert.match(url.pathname, /^\/repos\/CSPL-CARS24\/c2b-inspection-service/);
-      if (url.pathname.endsWith("/c2b-inspection-service")) return Response.json({ private: true, permissions: { push: true } });
-      if (url.pathname.includes("/git/ref/heads/")) return Response.json({ object: { sha: "a".repeat(40) } });
-      if (url.pathname.endsWith("dashboard-presets.json")) {
-        return Response.json(asContents({ [preset]: { car: "swift", location: { storeId: 16 },
-          expect: { registrationStateId: 19, insuranceType: "", carRegion: 5 } } }));
-      }
-      if (url.pathname.endsWith("cars.json")) return Response.json(asContents({ cars: { swift: { make: "Maruti Suzuki" } } }));
-      if (url.pathname.endsWith("/git/refs")) {
-        assert.match(JSON.parse(options.body).ref, /^refs\/heads\/c2b-stage-requests\/auction-desk-[0-9a-f]{32}$/);
-        return Response.json({});
-      }
-      if (url.pathname.endsWith(".c2b-stage-result.json")) return Response.json(asContents(result));
-      assert.ok(url.pathname.endsWith(".c2b-stage-request.json"));
-      if (options.method === "GET") return Response.json(asContents(request));
-      const data = JSON.parse(options.body);
-      request = JSON.parse(Buffer.from(data.content, "base64").toString("utf8"));
-      writes.push(request);
-      const base = { requestId: request.requestId, requested: 1, operation: request.operation };
-      if (request.operation === "plan") result = { ...base, status: "PLANNED", planned: 1, rows: [] };
-      if (request.operation === "create") {
-        assert.equal(data.sha, "file-version");
-        assert.equal(data.message, "c2b-stage request: batch of 1");
-        result = { ...base, status: "PARTIAL", rows: [saved] };
-      }
-      if (request.operation === "verify") result = { ...base, status: "PASS", rows: [{ ...saved, viz: { status: "VERIFIED" } }] };
-      return Response.json({});
-    },
-  });
-  const config = await client.connect({ token: fakeToken, email: "tester@cars24.com" });
-  assert.equal(config.prefill.fields.insuranceType, "");
-  const plan = await client.planAppointment({ preset, count: 1, workers: 1 });
-  await client.start({ planId: plan.planId });
-  let job = await client.job(plan.planId);
-  assert.equal(job.rows[0].appointmentId, saved.appointmentId);
-  assert.equal(job.rows[0].carId, saved.carId);
-  await client.refreshViz(plan.planId);
-  job = await client.job(plan.planId);
-  assert.equal(job.rows[0].viz.status, "VERIFIED");
-  assert.deepEqual(writes.map((record) => record.operation), ["plan", "create", "verify"]);
-  assert.equal(Object.hasOwn(writes[1], "payload"), false);
-  assert.ok(calls.length > 0);
-  assert.doesNotMatch(JSON.stringify([...stored, ...writes]), /github_pat/);
-  client.disconnect();
-  assert.equal((await client.handle("/api/appointments/config").then((reply) => reply.json())).available, false);
+test("hosted appointments call only the local helper, send no credentials and report when it is not running", async () => {
+  const calls = [];
+  const client = new HostedAppointments({ fetcher: async (url, options) => {
+    calls.push({ url, options });
+    return Response.json({ planId: "a".repeat(32) }, { status: 200 });
+  } });
+  await client.handle("/api/appointments/config", { headers: { "X-Auction-Token": "browser-session" } });
+  const reply = await client.handle("/api/appointments/plan", { method: "POST", body: '{"count":1}', headers: { "X-Auction-Token": "browser-session" } });
+  assert.equal((await reply.json()).planId.length, 32);
+  assert.deepEqual(calls.map(({ url, options }) => [url, options.method, options.headers, options.body]), [
+    ["http://127.0.0.1:47824/api/appointments/config", "GET", undefined, undefined],
+    ["http://127.0.0.1:47824/api/appointments/plan", "POST", { "Content-Type": "application/json" }, '{"count":1}'],
+  ]);
+  for (const { options } of calls) assert.deepEqual([options.credentials, options.redirect], ["omit", "error"]);
+
+  const offline = new HostedAppointments({ fetcher: async () => { throw new TypeError("Failed to fetch"); } });
+  const config = await offline.handle("/api/appointments/config");
+  assert.deepEqual([config.status, (await config.json()).available], [200, false]);
+  const failed = await offline.handle("/api/appointments/plan", { body: "{}" });
+  assert.equal(failed.status, 503);
+  assert.match((await failed.json()).error, /appointment helper/);
 });
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
