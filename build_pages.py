@@ -16,7 +16,7 @@ from backend import APP_VERSION, AuctionService
 
 
 ROOT = Path(__file__).resolve().parent
-PUBLIC_FILES = ("index.html", "app.js", "styles.css", "browser-api.js", "bootstrap.json", ".nojekyll")
+PUBLIC_FILES = ("index.html", "app.js", "styles.css", "browser-api.js", "hosted-appointments.js", "bootstrap.json", ".nojekyll")
 
 
 def build(output=None):
@@ -58,7 +58,7 @@ def build(output=None):
         'content="__AUCTION_TOKEN__"': 'content="browser-session"',
         '<title>Auction Desk · Local auction dashboard</title>': '<title>Auction Desk · Auction dashboard</title>',
         'href="/styles.css"': 'href="styles.css"',
-        '<script src="/app.js" defer></script>': '<script src="browser-api.js" defer></script>\n  <script src="app.js" defer></script>',
+        '<script src="/app.js" defer></script>': '<script src="browser-api.js" defer></script>\n  <script src="hosted-appointments.js" defer></script>\n  <script src="app.js" defer></script>',
         'On your device<small>No hosted dashboard needed</small>': 'In your browser<small>Nothing to install</small>',
         'Keep the launcher open while your auctions are running.': 'Keep this tab open while your auctions are running.',
         '>Local app</span>': '>Browser app</span>',
@@ -80,7 +80,7 @@ def build(output=None):
         html = html.replace(f'{count} cars in supplied list', 'Enter your car IDs')
 
     destination.mkdir(parents=True, exist_ok=True)
-    for name in ("app.js", "styles.css", "browser-api.js"):
+    for name in ("app.js", "styles.css", "browser-api.js", "hosted-appointments.js"):
         shutil.copy2(ROOT / "web" / name, destination / name)
     (destination / "index.html").write_text(html, encoding="utf-8")
     (destination / "bootstrap.json").write_text(json.dumps(bootstrap, indent=2) + "\n", encoding="utf-8")
@@ -90,7 +90,7 @@ def build(output=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, help="Directory for the six public files (default: site/)")
+    parser.add_argument("--output", type=Path, help="Directory for public files (default: site/)")
     args = parser.parse_args()
     print(f"GitHub Pages dashboard: {build(args.output)}")
 

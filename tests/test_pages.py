@@ -68,8 +68,11 @@ class PagesExportTests(unittest.TestCase):
             html = (destination / "index.html").read_text()
             self.assertIn('href="styles.css"', html)
             self.assertIn('src="browser-api.js"', html)
+            self.assertIn('src="hosted-appointments.js"', html)
             self.assertIn('src="app.js"', html)
             self.assertLess(html.index('src="browser-api.js"'), html.index('src="app.js"'))
+            self.assertLess(html.index('src="hosted-appointments.js"'), html.index('src="app.js"'))
+            self.assertIn('id="appointment-connect"', html)
             self.assertNotIn('href="/', html)
             self.assertNotIn('src="/', html)
             self.assertNotIn("__AUCTION_TOKEN__", html)
@@ -80,7 +83,7 @@ class PagesExportTests(unittest.TestCase):
             self.assertIn("End session", html)
             self.assertIn('id="verify-tls" type="checkbox" checked disabled', html)
             self.assertIn("Your browser always verifies HTTPS", html)
-            for name in ("app.js", "browser-api.js", "styles.css"):
+            for name in ("app.js", "browser-api.js", "hosted-appointments.js", "styles.css"):
                 self.assertEqual((destination / name).read_bytes(), (build_pages.ROOT / "web" / name).read_bytes())
 
     def test_rebuild_does_not_delete_unknown_files_or_overwrite_checkout(self):

@@ -1,5 +1,7 @@
 "use strict";
 
+const { HostedAppointments } = require("../web/hosted-appointments.js");
+
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -7,6 +9,72 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { webcrypto } = require("node:crypto");
 const { AuctionDeskBrowserAPI } = require("../web/browser-api.js");
+
+test("hosted appointments send the approved plan to the private runner and refresh Viz without rebooking", async () => {
+  const calls = [], writes = [];
+  const stored = new Map();
+  const fakeToken = "github_pat_browser_test";
+  const saved = { id: 1, appointmentId: "10011112223", carId: 455364, status: "PASS", reached: "qc-done", viz: { status: "PENDING" } };
+  const preset = "lajpat-nagar-swift-qc";
+  let request, result, serial = 0;
+  const asContents = (data) => ({ sha: "file-version", content: Buffer.from(JSON.stringify(data)).toString("base64") });
+  const client = new HostedAppointments({
+    makeId: () => (++serial).toString(16).padStart(32, "0"),
+    sleep: async () => {},
+    storage: { getItem: (key) => stored.get(key), setItem: (key, value) => stored.set(key, value) },
+    fetcher: async (address, options) => {
+      const url = new URL(address);
+      calls.push(url);
+      assert.equal(url.origin, "https://api.github.com");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.headers.Authorization, "Bearer " + fakeToken);
+      if (url.pathname === "/user") return Response.json({ id: 123 });
+      assert.match(url.pathname, /^\/repos\/CSPL-CARS24\/c2b-inspection-service/);
+      if (url.pathname.endsWith("/c2b-inspection-service")) return Response.json({ private: true, permissions: { push: true } });
+      if (url.pathname.includes("/git/ref/heads/")) return Response.json({ object: { sha: "a".repeat(40) } });
+      if (url.pathname.endsWith("dashboard-presets.json")) {
+        return Response.json(asContents({ [preset]: { car: "swift", location: { storeId: 16 },
+          expect: { registrationStateId: 19, insuranceType: "", carRegion: 5 } } }));
+      }
+      if (url.pathname.endsWith("cars.json")) return Response.json(asContents({ cars: { swift: { make: "Maruti Suzuki" } } }));
+      if (url.pathname.endsWith("/git/refs")) {
+        assert.match(JSON.parse(options.body).ref, /^refs\/heads\/c2b-stage-requests\/auction-desk-[0-9a-f]{32}$/);
+        return Response.json({});
+      }
+      if (url.pathname.endsWith(".c2b-stage-result.json")) return Response.json(asContents(result));
+      assert.ok(url.pathname.endsWith(".c2b-stage-request.json"));
+      if (options.method === "GET") return Response.json(asContents(request));
+      const data = JSON.parse(options.body);
+      request = JSON.parse(Buffer.from(data.content, "base64").toString("utf8"));
+      writes.push(request);
+      const base = { requestId: request.requestId, requested: 1, operation: request.operation };
+      if (request.operation === "plan") result = { ...base, status: "PLANNED", planned: 1, rows: [] };
+      if (request.operation === "create") {
+        assert.equal(data.sha, "file-version");
+        assert.equal(data.message, "c2b-stage request: batch of 1");
+        result = { ...base, status: "PARTIAL", rows: [saved] };
+      }
+      if (request.operation === "verify") result = { ...base, status: "PASS", rows: [{ ...saved, viz: { status: "VERIFIED" } }] };
+      return Response.json({});
+    },
+  });
+  const config = await client.connect({ token: fakeToken, email: "tester@cars24.com" });
+  assert.equal(config.prefill.fields.insuranceType, "");
+  const plan = await client.planAppointment({ preset, count: 1, workers: 1 });
+  await client.start({ planId: plan.planId });
+  let job = await client.job(plan.planId);
+  assert.equal(job.rows[0].appointmentId, saved.appointmentId);
+  assert.equal(job.rows[0].carId, saved.carId);
+  await client.refreshViz(plan.planId);
+  job = await client.job(plan.planId);
+  assert.equal(job.rows[0].viz.status, "VERIFIED");
+  assert.deepEqual(writes.map((record) => record.operation), ["plan", "create", "verify"]);
+  assert.equal(Object.hasOwn(writes[1], "payload"), false);
+  assert.ok(calls.length > 0);
+  assert.doesNotMatch(JSON.stringify([...stored, ...writes]), /github_pat/);
+  client.disconnect();
+  assert.equal((await client.handle("/api/appointments/config").then((reply) => reply.json())).available, false);
+});
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));

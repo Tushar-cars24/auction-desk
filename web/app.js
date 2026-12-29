@@ -5,6 +5,7 @@
   const token = document.querySelector('meta[name="auction-token"]')?.content || "";
   const browserApi = typeof globalThis.auctionDeskBrowser?.handle === "function" ? globalThis.auctionDeskBrowser : null;
   const browserMode = Boolean(browserApi);
+  const hostedAppointments = browserMode ? globalThis.auctionDeskHostedAppointments : null;
   const connectionStorageKey = browserMode ? "auction-desk.connection.browser.v5" : "auction-desk.connection.v4";
   const copy = (value) => JSON.parse(JSON.stringify(value));
   const state = { presets: [], defaults: null, settings: null, type: "live", drafts: {}, runs: [], run: null, activeId: null, reviewed: null, poll: null, polling: false, stopped: false, cancelRequested: new Set(), renderedRun: null, renderedRows: 0, view: "run", overSource: "manual", manualOverIds: "", overSnapshot: null, overGeneration: 0, discovering: false };
@@ -61,7 +62,8 @@
     if (state.stopped) throw new Error(browserMode ? "This browser session has ended. Reload the page to start a new session." : "The launcher has stopped. Open Auction Desk again to start a new session.");
     let response;
     try {
-      if (browserMode) response = await browserApi.handle(path, options);
+      if (hostedAppointments && path.startsWith("/api/appointments")) response = await hostedAppointments.handle(path, options);
+      else if (browserMode) response = await browserApi.handle(path, options);
       else response = await fetch(path, { ...options, headers: { "X-Auction-Token": token, ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers }, cache: "no-store" });
     } catch (_) {
       throw new Error(browserMode ? "The browser session could not process this request. Reload the page to start a new session." : "Cannot reach the local launcher. Keep Auction Desk open, then reload this page.");
@@ -280,7 +282,7 @@
     if (view === "history") refreshHistory().catch((error) => notice("connection-error", error.message));
     if (view === "settings") fillSettings();
     if (view === "over") updateOver();
-    if (view === "appointments" && !browserMode) loadAppointments().catch((error) => notice("appointment-error", error.message, "error"));
+    if (view === "appointments") loadAppointments().catch((error) => notice("appointment-error", error.message, "error"));
     if (focus) { $("main-content").focus({ preventScroll: true }); window.scrollTo({ top: 0, behavior: "instant" }); }
   }
   function appointmentPayload() {
@@ -328,11 +330,17 @@
   }
   async function loadAppointments() {
     if (!appointments.config) {
+      if (browserMode && !hostedAppointments) {
+        notice("appointment-availability", "Reload the dashboard to load the stage runner.", "info");
+        return;
+      }
       const config = await json("/api/appointments/config");
       appointments.config = config;
       notice("appointment-availability", config.message, "info");
       $("appointment-form").hidden = !config.available;
+      $("appointment-connect").hidden = !hostedAppointments || config.available;
       if (config.available) {
+        if (config.maxCount) $("appt-count").max = String(config.maxCount);
         if (config.prefill) {
           const fields = config.prefill.fields;
           const option = $("appt-prefill-option");
@@ -347,12 +355,30 @@
     }
     if (appointments.config.available) await pollAppointments();
   }
+  async function connectAppointments(event) {
+    event.preventDefault();
+    const input = $("appointment-github-token");
+    try {
+      $("appointment-connect-button").disabled = true;
+      notice("appointment-error", "");
+      await json("/api/appointments/connect", { email: $("appointment-email").value, token: input.value });
+      appointments.config = null;
+      await loadAppointments();
+    } catch (error) { notice("appointment-error", error.message, "error"); }
+    finally {
+      input.value = "";
+      $("appointment-connect-button").disabled = false;
+    }
+  }
   async function reviewAppointments(event) {
     event.preventDefault();
     const payload = appointmentPayload();
     clearAppointmentPlan();
     await appointmentRequest(async () => {
-      const plan = await json("/api/appointments/plan", payload);
+      if (hostedAppointments) notice("appointment-availability", "Checking slot availability through GitHub Actions…", "info");
+      let plan;
+      try { plan = await json("/api/appointments/plan", payload); }
+      finally { if (hostedAppointments) notice("appointment-availability", ""); }
       // A plan applies only to the fields submitted with it.
       if (JSON.stringify(payload) !== JSON.stringify(appointmentPayload())) return;
       appointments.plan = plan;
@@ -431,6 +457,8 @@
       job.unallocated ? job.unallocated + " without a slot" : "", job.unstarted ? job.unstarted + " unstarted" : "",
     ];
     $("appointment-progress").textContent = progress.filter(Boolean).join(" · ");
+    $("appointment-run-link").hidden = !job.runUrl;
+    if (job.runUrl) $("appointment-run-link").href = job.runUrl;
     notice("appointment-job-error", job.error || job.vizError, "error");
     $("appointment-rows").replaceChildren(...job.rows.map((row) => {
       const status = row.viz.status;
@@ -445,7 +473,7 @@
       return tr;
     }));
     $("appointment-results").hidden = false;
-    if (job.busy && !appointments.timer) appointments.timer = setInterval(pollAppointments, 1800);
+    if (job.busy && !appointments.timer) appointments.timer = setInterval(pollAppointments, hostedAppointments ? 8000 : 1800);
     if (!job.busy && appointments.timer) {
       clearInterval(appointments.timer);
       appointments.timer = null;
@@ -878,6 +906,8 @@
       await json("/api/shutdown", {});
       state.stopped = true;
       clearSessionCredentials();
+      hostedAppointments?.disconnect();
+      $("appointment-github-token").value = "";
       clearInterval(state.poll); state.poll = null;
       clearInterval(appointments.timer); appointments.timer = null;
       for (const control of document.querySelectorAll("button,input,textarea,select")) control.disabled = true;
@@ -924,6 +954,7 @@
     $("auction-form").addEventListener("submit", review);
     $("over-form").addEventListener("submit", (event) => review(event, true));
     $("appointment-form").addEventListener("input", clearAppointmentPlan);
+    $("appointment-connect").addEventListener("submit", connectAppointments);
     $("appt-mode").addEventListener("change", changeAppointmentMode);
     $("appointment-form").addEventListener("submit", reviewAppointments);
     $("appointment-create").addEventListener("click", launchAppointments);

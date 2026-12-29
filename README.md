@@ -144,6 +144,23 @@ execution on a Windows device remains unverified.
 
 ## Create stage appointments
 
+On GitHub Pages, open **Create new appointment** and connect with your CARS24
+email and a fine-grained GitHub token restricted to the private
+`CSPL-CARS24/c2b-inspection-service` repository. Grant **Contents: Read and
+write** so the dashboard can submit a request branch and read the result. Use
+your organization's approval process if required. The token stays in this tab's
+memory and is sent only to GitHub. Stage credentials stay in the private
+Actions runner.
+
+Choose **Check availability** to run a read-only plan, then **Create appointments**
+to submit the reviewed batch. The browser displays the appointment IDs, car IDs,
+QC status, and Viz status when the private run returns the result. Use **Refresh
+Viz status** to check again without creating another appointment. Hosted batches
+follow the stage runner's existing limit of 25 per request. This tab can recover
+its latest request after a reload when you reconnect with the same GitHub account.
+
+### Local desktop
+
 Open **Create new appointment** in the desktop edition on a stage-connected Mac or
 Linux machine. The launcher uses the separate C2B stage harness checkout. It
 looks for it at `~/Desktop/c2b-stage-harness` by default. Set
@@ -173,8 +190,7 @@ Use **Refresh Viz status** to recheck any pending or mismatched reports.
 The latest job and its partial results survive browser reloads and launcher
 restarts on the same device. They are kept under the harness state directory
 (`C2B_STAGE_STATE`). If an interrupted job reports in-flight bookings, check
-their stage state before submitting a replacement batch. The public GitHub
-Pages edition shows the desktop setup notice because it serves static assets.
+their stage state before submitting a replacement batch.
 
 ## Request behavior
 
