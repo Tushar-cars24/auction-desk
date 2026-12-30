@@ -147,19 +147,25 @@ execution on a Windows device remains unverified.
 The GitHub Pages dashboard creates appointments through a small helper on your
 computer. It asks for no GitHub token and the public site holds no credentials.
 
-1. Keep a checkout of the private `CSPL-CARS24/c2b-inspection-service` harness at
-   `~/Desktop/c2b-stage-harness`, on a branch that has
-   `tools/dashboard_appointments.py` (`codex/auction-desk-stage-runner` has it).
-   Your computer's git login must be able to push to that repository.
-2. In this folder, run the helper and keep it open:
+On a Mac, each person pastes this into Terminal once:
 
-   ```sh
-   python3 appointment_helper.py
-   ```
+```sh
+curl -fsSL https://tushar-cars24.github.io/auction-desk/setup.sh | bash
+```
 
-3. Open the dashboard in Chrome, choose **Create new appointment**, then
-   **Connect**. Choose **Allow** when Chrome asks to let the site reach apps on
-   this device.
+It needs Python 3.11 or later and a GitHub login that can push to the private
+`CSPL-CARS24/c2b-inspection-service` repository. It keeps its files in
+`~/.auction-desk`, runs the helper in the background, and starts it at every login.
+Run it again to update. Then open the dashboard in Chrome, choose **Create new
+appointment**, and choose **Allow** when Chrome asks to let the site reach apps on
+this device. Remove the helper with
+`python3 ~/.auction-desk/app/appointment_helper.py --uninstall`. Its log is
+`~/Library/Logs/AuctionDeskHelper.log`.
+
+To use your own checkouts, keep the harness at `~/Desktop/c2b-stage-harness` on a
+branch that has `tools/dashboard_appointments.py` and run
+`python3 appointment_helper.py --install` here. On Linux, leave out `--install` and
+keep the terminal open.
 
 **Check availability** reads the stage slots and writes nothing. **Create
 appointments** books the reviewed batch and takes it through QC. The page then

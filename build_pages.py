@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -16,7 +17,7 @@ from backend import APP_VERSION, AuctionService
 
 
 ROOT = Path(__file__).resolve().parent
-PUBLIC_FILES = ("index.html", "app.js", "styles.css", "browser-api.js", "hosted-appointments.js", "bootstrap.json", ".nojekyll")
+PUBLIC_FILES = ("index.html", "app.js", "styles.css", "browser-api.js", "hosted-appointments.js", "setup.sh", "bootstrap.json", ".nojekyll")
 
 
 def build(output=None):
@@ -76,11 +77,15 @@ def build(output=None):
             raise ValueError(f"The dashboard template changed; review the Pages substitution: {previous[:70]}")
         html = html.replace(previous, following)
     html = html.replace('id="verify-tls" type="checkbox" checked', 'id="verify-tls" type="checkbox" checked disabled')
+    # Pages lets browsers reuse files for 10 minutes. A content stamp stops a new page from running an old script.
+    for attribute, name in (("href", "styles.css"), ("src", "browser-api.js"), ("src", "hosted-appointments.js"), ("src", "app.js")):
+        stamp = hashlib.sha256((ROOT / "web" / name).read_bytes()).hexdigest()[:12]
+        html = html.replace(f'{attribute}="{name}"', f'{attribute}="{name}?v={stamp}"')
     for count in (24, 40, 89):
         html = html.replace(f'{count} cars in supplied list', 'Enter your car IDs')
 
     destination.mkdir(parents=True, exist_ok=True)
-    for name in ("app.js", "styles.css", "browser-api.js", "hosted-appointments.js"):
+    for name in ("app.js", "styles.css", "browser-api.js", "hosted-appointments.js", "setup.sh"):
         shutil.copy2(ROOT / "web" / name, destination / name)
     (destination / "index.html").write_text(html, encoding="utf-8")
     (destination / "bootstrap.json").write_text(json.dumps(bootstrap, indent=2) + "\n", encoding="utf-8")

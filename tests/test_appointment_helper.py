@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,7 @@ import unittest
 from unittest import mock
 from urllib import error, request
 
+import appointment_helper
 from appointment_helper import PAGES_ORIGIN, HelperServer
 from stage_appointments import AppointmentJobs, read_json, write_json
 import stage_runner
@@ -170,6 +172,19 @@ class AppointmentHelperTests(unittest.TestCase):
         self.assertEqual(git(self.root, "status", "--porcelain"), "?? calls.jsonl")
         self.assertEqual(git(self.root, "for-each-ref", "refs/auction-desk"), "")
 
+    def test_helper_restarts_right_after_use_but_never_runs_twice(self):
+        port = self.server.server_port
+        with self.assertRaises(OSError):
+            HelperServer(port=port, appointment_jobs=self.jobs)
+        self.call("/api/appointments/config")
+        self.server.shutdown()
+        self.server.server_close()
+        self.server = HelperServer(port=port, appointment_jobs=self.jobs)
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.assertEqual(self.call("/api/appointments/config")[0], 200)
+        self.server.shutdown()
+        self.server.server_close()
+
     def test_changed_slots_stop_before_booking(self):
         actions = self.actions(slots=[{**SLOTS[0], "date": "2026-12-31"}])
         _, plan, _ = self.call("/api/appointments/plan", FORM)
@@ -223,6 +238,24 @@ class AppointmentHelperTests(unittest.TestCase):
         self.assertIn(stage_runner.REPOSITORY, config["message"])
         _, plan, _ = self.call("/api/appointments/plan", FORM)
         self.assertEqual(self.call("/api/appointments", {"planId": plan["planId"]})[0], 409)
+
+    def test_background_setup_keeps_settings_but_never_credentials(self):
+        env = {"C2B_STAGE_EMAIL": "tester@cars24.com", "C2B_STAGE_LEAD_SERVICE_BASIC": "sample-secret",
+               "C2B_STAGE_INS_ENGINE_AUTHORIZATION": "sample-secret"}
+        agent, calls = Path(self.root) / "agents" / "helper.plist", []
+        with (mock.patch.dict(os.environ, env), mock.patch.object(appointment_helper, "AGENT", agent),
+              mock.patch.object(appointment_helper, "LOG", Path(self.root) / "logs" / "helper.log"),
+              mock.patch.object(appointment_helper, "launchctl", side_effect=lambda *args: calls.append(args[0]) or args[0] == "bootstrap"),
+              mock.patch.object(appointment_helper, "listening", side_effect=[False, True]), mock.patch("builtins.print")):
+            appointment_helper.install()
+            saved = plistlib.loads(agent.read_bytes())
+            appointment_helper.uninstall()
+        self.assertEqual(calls, ["bootout", "bootstrap", "bootout"])
+        self.assertFalse(agent.exists())
+        self.assertNotIn("sample-secret", str(saved))
+        self.assertEqual(saved["EnvironmentVariables"]["C2B_STAGE_EMAIL"], "tester@cars24.com")
+        self.assertEqual(saved["ProgramArguments"][1:], [str(Path(appointment_helper.__file__).resolve())])
+        self.assertTrue(saved["RunAtLoad"] and saved["KeepAlive"])
 
 
 if __name__ == "__main__":

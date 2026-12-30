@@ -339,7 +339,10 @@
       appointments.config = config.available ? config : null;
       notice("appointment-availability", config.message, "info");
       $("appointment-form").hidden = !config.available;
-      $("appointment-connect").hidden = !hostedAppointments || config.available;
+      // Keep the setup steps at hand for the next person, folded away once this computer is connected.
+      $("appointment-connect").hidden = !hostedAppointments;
+      $("appointment-setup").open = !config.available;
+      $("appointment-connect-button").hidden = config.available;
       if (config.available) {
         if (config.maxCount) $("appt-count").max = String(config.maxCount);
         if (config.prefill) {
@@ -365,6 +368,16 @@
       if (!appointments.config) notice("appointment-error", "Could not reach the appointment helper. Check that it is running and that Chrome allows this site to reach apps on this device.", "error");
     } catch (error) { notice("appointment-error", error.message, "error"); }
     finally { $("appointment-connect-button").disabled = false; }
+  }
+  async function copyAppointmentCommand() {
+    const command = $("appointment-command");
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      toast("Command copied. Paste it into Terminal.");
+    } catch (_) {
+      window.getSelection().selectAllChildren(command);
+      toast("Press Command + C to copy the selected command.");
+    }
   }
   async function reviewAppointments(event) {
     event.preventDefault();
@@ -949,6 +962,7 @@
     $("over-form").addEventListener("submit", (event) => review(event, true));
     $("appointment-form").addEventListener("input", clearAppointmentPlan);
     $("appointment-connect").addEventListener("submit", connectAppointments);
+    $("appointment-copy").addEventListener("click", copyAppointmentCommand);
     $("appt-mode").addEventListener("change", changeAppointmentMode);
     $("appointment-form").addEventListener("submit", reviewAppointments);
     $("appointment-create").addEventListener("click", launchAppointments);

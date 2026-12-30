@@ -1,5 +1,6 @@
 """Verify the public artifact boundary without HTTP or browser automation."""
 
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -66,14 +67,15 @@ class PagesExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             destination = build_pages.build(Path(folder) / "site")
             html = (destination / "index.html").read_text()
-            self.assertIn('href="styles.css"', html)
-            self.assertIn('src="browser-api.js"', html)
-            self.assertIn('src="hosted-appointments.js"', html)
-            self.assertIn('src="app.js"', html)
-            self.assertLess(html.index('src="browser-api.js"'), html.index('src="app.js"'))
-            self.assertLess(html.index('src="hosted-appointments.js"'), html.index('src="app.js"'))
+            # Each address changes with the file, so a cached script never runs against a newer page.
+            for name in ("styles.css", "browser-api.js", "hosted-appointments.js", "app.js"):
+                stamp = hashlib.sha256((destination / name).read_bytes()).hexdigest()[:12]
+                self.assertEqual(html.count(f'="{name}?v={stamp}"'), 1, name)
+                self.assertNotIn(f'="{name}"', html)
+            self.assertLess(html.index('src="browser-api.js'), html.index('src="app.js'))
+            self.assertLess(html.index('src="hosted-appointments.js'), html.index('src="app.js'))
             self.assertIn('id="appointment-connect"', html)
-            self.assertIn("python3 appointment_helper.py", html)
+            self.assertIn("auction-desk/setup.sh | bash", html)
             published = html + (destination / "app.js").read_text() + (destination / "hosted-appointments.js").read_text()
             self.assertNotRegex(published, "(?i)github[ _-]?(token|pat)|api\\.github\\.com")
             self.assertNotIn('href="/', html)

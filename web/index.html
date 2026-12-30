@@ -128,15 +128,6 @@
           <div class="page-heading"><div><h1 id="appointments-title">Create new appointment</h1><p>Create test appointments through QC and check when the report reaches Viz.</p></div><div class="environment-pill"><span class="environment-dot"></span>Staging environment</div></div>
           <p id="appointment-availability" class="notice info" role="status" hidden></p>
           <div id="appointment-error" class="notice error" role="alert" hidden></div>
-          <form id="appointment-connect" class="panel" hidden>
-            <div class="panel-heading"><h2>Start the appointment helper</h2></div>
-            <div class="panel-body">
-              <p>Appointments are created through a small helper on your computer. Run this in your Auction Desk folder and keep it open:</p>
-              <p><code>python3 appointment_helper.py</code></p>
-              <p class="field-hint">Use Chrome. When it asks to let this site reach apps on this device, choose Allow.</p>
-              <div class="settings-actions"><button id="appointment-connect-button" type="submit" class="button primary">Connect</button></div>
-            </div>
-          </form>
           <form id="appointment-form" class="panel" hidden>
             <div class="panel-heading"><h2>Vehicle and report details</h2></div>
             <div class="panel-body">
@@ -193,6 +184,36 @@
             <p id="appointment-job-error" class="notice error" role="status" hidden></p>
             <div class="table-scroll"><table class="results-table appointment-table"><thead><tr><th scope="col">Appointment ID</th><th scope="col">Car ID</th><th scope="col">QC status</th><th scope="col">Viz event</th></tr></thead><tbody id="appointment-rows"></tbody></table></div>
           </section>
+          <form id="appointment-connect" class="panel" hidden>
+            <details id="appointment-setup" class="setup-guide" open>
+              <summary><span><strong>How to set up appointment creation</strong><small>One time on each Mac · no token needed</small></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 8 4 4 4-4"/></svg></summary>
+              <div class="panel-body">
+                <p>A website cannot create appointments by itself, so a small helper runs on your Mac and does it for you. You set it up once. After that it starts by itself every time you log in.</p>
+                <h3>Before you start</h3>
+                <ul>
+                  <li>A Mac with <a href="https://www.python.org/downloads/" target="_blank" rel="noopener noreferrer">Python 3.11 or later</a>, and Google Chrome.</li>
+                  <li>A GitHub account that can push to the private <code>CSPL-CARS24/c2b-inspection-service</code> repository, signed in on this Mac.</li>
+                </ul>
+                <h3>Steps</h3>
+                <ol>
+                  <li>Open <strong>Terminal</strong>: press Command + Space, type <strong>Terminal</strong> and press Return.</li>
+                  <li>Copy this command, paste it into Terminal and press Return.
+                    <div class="setup-command"><code id="appointment-command">curl -fsSL https://tushar-cars24.github.io/auction-desk/setup.sh | bash</code><button id="appointment-copy" type="button" class="button secondary">Copy</button></div>
+                  </li>
+                  <li>Wait until Terminal says <strong>Done</strong>. You can then close it.</li>
+                  <li>Come back here and press <strong>Connect</strong>. When Chrome asks to let this site reach apps on this device, choose <strong>Allow</strong>.</li>
+                </ol>
+                <div class="settings-actions"><button id="appointment-connect-button" type="submit" class="button primary">Connect</button></div>
+                <h3>If something goes wrong</h3>
+                <ul>
+                  <li><strong>Setup stopped:</strong> Terminal shows the reason and what to do. Fix it, then run the same command again.</li>
+                  <li><strong>Connect does not work:</strong> in Chrome, open the settings icon beside the web address, allow access to apps on this device, then reload the page.</li>
+                  <li><strong>To update:</strong> run the same command again.</li>
+                  <li><strong>To remove it:</strong> run <code>python3 ~/.auction-desk/app/appointment_helper.py --uninstall</code></li>
+                </ul>
+              </div>
+            </details>
+          </form>
         </section>
 
         <section id="view-history" class="view" aria-labelledby="history-title" hidden><div class="page-heading"><div><div class="eyebrow">SESSION ACTIVITY</div><h1 id="history-title">Run history</h1><p>Review auction runs from this launcher session.</p></div><button id="refresh-history" class="button secondary" type="button">Refresh history</button></div><div class="notice info">History stays available while the launcher is open. Export a run to keep a copy.</div><div id="history-empty" class="panel empty-state"><span class="empty-icon"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 15a11 11 0 1 1 3 10M5 6v9h9M16 9v8l5 3"/></svg></span><strong>No runs yet</strong><p>Start with a dry run to check your request configuration.</p><button type="button" class="button primary" data-go-run>Configure auction</button></div><div id="history-table-wrap" class="panel table-scroll" hidden><table class="history-table"><thead><tr><th scope="col">AUCTION</th><th scope="col">STARTED</th><th scope="col">MODE</th><th scope="col">PROGRESS</th><th scope="col">STATUS</th><th scope="col"><span class="sr-only">View</span></th></tr></thead><tbody id="history-body"></tbody></table></div></section>
