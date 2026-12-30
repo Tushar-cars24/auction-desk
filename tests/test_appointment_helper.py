@@ -17,7 +17,7 @@ import appointment_helper
 from appointment_helper import PAGES_ORIGIN, HelperServer
 from stage_appointments import AppointmentJobs, read_json, write_json
 import stage_runner
-from tests.test_stage_appointments import FAKE_HARNESS, FORM
+from tests.test_stage_appointments import CARS, FAKE_HARNESS, FORM
 
 SLOTS = [{"date": "2026-12-30", "time": "18:00:00", "inventoryId": 1}]
 GIT_ENV = {**os.environ, **stage_runner.IDENTITY}
@@ -31,8 +31,9 @@ def git(folder, *args, stdin=None):
 class FakeActions(threading.Thread):
     """Answer request branches the way the private workflow does: one result commit per request."""
 
-    def __init__(self, origin, slots=SLOTS):
+    def __init__(self, origin, slots=SLOTS, unchecked=False):
         super().__init__(daemon=True)
+        self.unchecked = {"vehicleUnchecked": True} if unchecked else {}
         self.origin, self.slots, self.seen, self.stopped = origin, slots, [], threading.Event()
 
     def run(self):
@@ -47,10 +48,12 @@ class FakeActions(threading.Thread):
     def answer(self, ref, asked):
         result = {"requestId": asked["requestId"], "operation": asked["operation"], "requested": 1, "rows": []}
         if asked["operation"] == "plan":
-            result.update(status="PLANNED", planned=1, slots=self.slots)
+            result.update(status="PLANNED", planned=1, slots=self.slots, **self.unchecked)
         else:
             row = {"index": 1, "appointmentId": "10011112223", "carId": 455364, "reached": "qc-done", "status": "PASS",
                    "viz": {"status": "PENDING"}}
+            if self.seen[0][0].get("payload", {}).get("cars"):
+                row.update(vehicle={"model": "Polo"}, expectedViz={"carRegion": 27, "modelId": 253})
             result.update(status="PARTIAL", rows=[row], expectedViz={"carRegion": 5})
         blob = git(self.origin, "hash-object", "-w", "--stdin", stdin=json.dumps(result))
         entries = [line for line in git(self.origin, "ls-tree", ref).splitlines() if not line.endswith(stage_runner.RESULT_FILE)]
@@ -172,6 +175,25 @@ class AppointmentHelperTests(unittest.TestCase):
         self.assertEqual(git(self.root, "status", "--porcelain"), "?? calls.jsonl")
         self.assertEqual(git(self.root, "for-each-ref", "refs/auction-desk"), "")
 
+    def test_random_cars_go_through_the_runner_that_can_check_them(self):
+        (self.root / "fixtures" / "stage").mkdir(parents=True)
+        (self.root / "fixtures" / "stage" / "dashboard-cars.json").write_text(json.dumps(CARS))
+        # Booking credentials alone cannot check an unlisted car, so the batch must not run on this computer.
+        (self.root / "harness" / "config.py").write_text("def secret(name): return 'configured'\n")
+        actions = self.actions()
+        ask = {"random": True, "appointmentType": "C2B", "count": 1, "workers": 1}
+        _, plan, _ = self.call("/api/appointments/plan", ask)
+        job = self.call("/api/appointments", {"planId": plan["planId"]})[1]
+        self.assertEqual(job["appointmentType"], "C2B")
+        job = self.finish()
+        self.assertEqual((job["appointmentType"], job["rows"][0]["vehicle"]), ("C2B", {"model": "Polo"}))
+        sent = actions.seen[0][0]["payload"]
+        self.assertEqual(sent, {"appointmentType": "C2B", "cars": [plan["vehicles"][0]["model"]], "count": 1, "workers": 1})
+        self.call(f"/api/appointments/{job['id']}/viz", {})
+        self.finish()
+        checked = json.loads((self.root / "calls.jsonl").read_text().splitlines()[-1])["payload"]
+        self.assertEqual(checked["appointments"][0]["expect"], {"carRegion": 27, "modelId": 253})
+
     def test_helper_restarts_right_after_use_but_never_runs_twice(self):
         port = self.server.server_port
         with self.assertRaises(OSError):
@@ -192,6 +214,15 @@ class AppointmentHelperTests(unittest.TestCase):
         job = self.finish()
         self.assertEqual(job["status"], "FAIL")
         self.assertRegex(job["error"], "slots changed.*Nothing was booked")
+        self.assertEqual([asked["operation"] for asked, _ in actions.seen], ["plan"])
+
+    def test_car_the_runner_cannot_check_is_never_submitted_for_booking(self):
+        actions = self.actions(unchecked=True)
+        _, plan, _ = self.call("/api/appointments/plan", FORM)
+        self.call("/api/appointments", {"planId": plan["planId"]})
+        job = self.finish()
+        self.assertEqual(job["status"], "FAIL")
+        self.assertRegex(job["error"], "no saved profile.*Nothing was booked")
         self.assertEqual([asked["operation"] for asked, _ in actions.seen], ["plan"])
 
     def test_lost_push_reply_is_resolved_without_a_second_push(self):

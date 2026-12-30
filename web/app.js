@@ -40,6 +40,8 @@
     "registrationStateId", "insuranceType", "carRegion", "storeName", "storeId", "storeCityId", "stateId",
     "zoneId", "slotTime", "lat", "lng"];
 
+  const carName = (car) => [car.year, car.make, car.model, car.variant].join(" ");
+
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -290,6 +292,8 @@
     const numbers = (keys) => Object.fromEntries(keys.map((key) => [key, Number(formValue(key))]));
     const batch = numbers(["count", "workers"]);
     if (appointments.mode === "prefilled") return { preset: appointments.config.prefill.id, ...batch };
+    const type = appointments.config.types ? { appointmentType: $("appt-type").value } : {};
+    if (appointments.mode === "random") return { random: true, ...type, ...batch };
     const location = {
       ...numbers(["storeId", "storeCityId", "stateId", "zoneId", "lat", "lng"]),
       storeName: formValue("storeName"),
@@ -298,7 +302,7 @@
     return {
       make: formValue("make"), model: formValue("model"), variant: formValue("variant"),
       ...numbers(["makeId", "modelId", "variantId", "year", "registrationStateId", "carRegion"]),
-      ...batch, insuranceType: formValue("insuranceType"), location, ...(slotTime ? { slotTime } : {}),
+      ...batch, insuranceType: formValue("insuranceType"), location, ...(slotTime ? { slotTime } : {}), ...type,
     };
   }
   function appointmentButtons() {
@@ -318,15 +322,37 @@
     if (appointments.mode === "manual") {
       appointments.manualDraft = Object.fromEntries(appointmentFieldNames.map((key) => [key, $("appt-" + key).value]));
     }
-    const prefill = appointments.config?.prefill?.fields;
+    const { prefill: preset, types, carCount } = appointments.config || {};
+    const prefill = preset?.fields;
     const prefilled = Boolean(prefill) && $("appt-mode").value === "prefilled";
-    appointments.mode = prefilled ? "prefilled" : "manual";
+    const random = Boolean(types) && $("appt-mode").value === "random";
+    appointments.mode = random ? "random" : prefilled ? "prefilled" : "manual";
     const defaults = { ...prefill, ...prefill?.location };
     const fields = prefilled ? defaults : (appointments.manualDraft || defaults);
     for (const key of appointmentFieldNames) $("appt-" + key).value = fields[key] ?? "";
-    $("appt-fields").disabled = prefilled;
-    $("appt-mode-hint").hidden = !prefilled;
+    if (types && appointments.mode === "manual") useTypeRegion();
+    $("appt-fields").disabled = prefilled || random;
+    $("appt-fields").hidden = random;
+    $("appt-mode-hint").hidden = appointments.mode === "manual";
+    $("appt-mode-hint").textContent = random
+      ? "Each appointment gets a random make and model from a list of " + carCount + " cars. Check availability to see them, or check again for different ones."
+      : "Choose Manual entry to edit the prefilled values.";
     clearAppointmentPlan();
+  }
+  function useTypeRegion() {
+    // The car region comes from the store, so a store from the other region is replaced as well.
+    const { carRegion, location, slotTime } = appointments.config.types[$("appt-type").value];
+    if (Number($("appt-carRegion").value) === carRegion) return;
+    for (const [key, value] of Object.entries({ carRegion, ...location, slotTime })) $("appt-" + key).value = value ?? "";
+  }
+  function changeAppointmentType() {
+    const { prefill, types } = appointments.config;
+    const { carRegion, location } = types[$("appt-type").value];
+    $("appt-type-hint").textContent = "Books at " + location.storeName + ", car region " + carRegion + ".";
+    const option = $("appt-prefill-option");
+    option.disabled = option.hidden = !prefill || prefill.fields.carRegion !== carRegion;
+    if (option.disabled && $("appt-mode").value === "prefilled") $("appt-mode").value = "random";
+    changeAppointmentMode();
   }
   async function loadAppointments() {
     if (!appointments.config) {
@@ -353,7 +379,24 @@
           option.textContent = "Prefilled · " + [fields.location.storeName, fields.model, fields.variant].join(" ");
         }
         $("appt-mode").value = config.prefill ? "prefilled" : "manual";
-        changeAppointmentMode();
+        // Older helpers know neither appointment types nor random cars.
+        const types = Object.keys(config.types || {}).sort();
+        if (!types.length) config.types = null;
+        $("appt-type-field").hidden = !types.length;
+        $("appt-random-option").hidden = $("appt-random-option").disabled = !types.length;
+        $("appt-carRegion").readOnly = types.length > 0;
+        if (types.length) {
+          $("appt-type").replaceChildren(...types.map((type) => {
+            const option = el("option", "", type);
+            option.value = type;
+            return option;
+          }));
+          $("appt-type").value = types.find((type) => config.types[type].carRegion === config.prefill?.fields.carRegion) || types[0];
+          changeAppointmentType();
+        } else {
+          if (hostedAppointments && !config.message) notice("appointment-availability", "Run the setup command below again to get random cars and the C2B or C2D choice.", "info");
+          changeAppointmentMode();
+        }
       }
       appointmentButtons();
     }
@@ -391,17 +434,22 @@
       // A plan applies only to the fields submitted with it.
       if (JSON.stringify(payload) !== JSON.stringify(appointmentPayload())) return;
       appointments.plan = plan;
-      const car = plan.vehicle || appointments.config.prefill.fields;
+      const cars = plan.vehicles || [];
       const location = plan.bookingLocation;
       const report = plan.expectedViz;
       const details = [
         plan.planned + " of " + plan.requested + " appointments fit in the current slots.",
-        [car.year, car.make, car.model, car.variant].join(" ") + " at " + location.storeName + ".",
-        "Registration state " + report.registrationStateId + ", " + (report.insuranceType || "blank insurance") +
-          ", car region " + report.carRegion + ".",
+        ...(cars.length ? [plan.appointmentType + " at " + location.storeName + ", car region " + report.carRegion + "."] : [
+          carName(plan.vehicle || appointments.config.prefill.fields) + " at " + location.storeName + ".",
+          "Registration state " + report.registrationStateId + ", " + (report.insuranceType || "blank insurance") +
+            ", car region " + report.carRegion + ".",
+        ]),
+        plan.vehicleUnchecked ? "This car has no saved profile. The stage runner must check it first, and books nothing if it can't." : "",
         plan.planned < plan.requested ? "Adjust the count or booking location and check again." : "",
       ];
       $("appointment-plan-summary").textContent = details.filter(Boolean).join(" ");
+      $("appointment-cars").hidden = !cars.length;
+      $("appointment-cars").replaceChildren(...cars.map((car) => el("li", "", carName(car))));
       const slots = new Map();
       for (const slot of plan.slots) {
         const label = slot.date + " · " + slot.time.slice(0, 5) + " IST";
@@ -459,6 +507,7 @@
     const qc = job.rows.filter((row) => row.reached === "qc-done").length;
     const verified = job.rows.filter((row) => row.viz.status === "VERIFIED").length;
     const progress = [
+      job.appointmentType,
       job.status !== "RUNNING" && job.busy ? "Checking Viz" : (states[job.status] || job.status),
       job.rows.filter((row) => row.appointmentId).length + " of " + job.requested + " booked",
       qc + " QC done", verified + " Viz verified",
@@ -477,8 +526,10 @@
       const tone = status === "VERIFIED" ? "success" : status === "MISMATCH" ? "error" : "neutral";
       vizCell.append(el("span", "status-chip " + tone, vizLabels[status] || status));
       if (row.viz.fields.length) vizCell.append(el("small", "field-hint", row.viz.fields.join(", ")));
+      const carCell = el("td", "code-text", row.carId ?? "—");
+      if (row.vehicle) carCell.append(el("small", "field-hint", carName(row.vehicle)));
       const tr = el("tr");
-      tr.append(el("td", "code-text", row.appointmentId ?? "—"), el("td", "code-text", row.carId ?? "—"), qcCell, vizCell);
+      tr.append(el("td", "code-text", row.appointmentId ?? "—"), carCell, qcCell, vizCell);
       return tr;
     }));
     $("appointment-results").hidden = false;
@@ -964,6 +1015,7 @@
     $("appointment-connect").addEventListener("submit", connectAppointments);
     $("appointment-copy").addEventListener("click", copyAppointmentCommand);
     $("appt-mode").addEventListener("change", changeAppointmentMode);
+    $("appt-type").addEventListener("change", changeAppointmentType);
     $("appointment-form").addEventListener("submit", reviewAppointments);
     $("appointment-create").addEventListener("click", launchAppointments);
     $("appointment-viz").addEventListener("click", refreshAppointmentViz);

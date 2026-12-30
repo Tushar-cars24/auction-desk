@@ -156,8 +156,8 @@ curl -fsSL https://tushar-cars24.github.io/auction-desk/setup.sh | bash
 It needs Python 3.11 or later and a GitHub login that can push to the private
 `CSPL-CARS24/c2b-inspection-service` repository. It keeps its files in
 `~/.auction-desk`, runs the helper in the background, and starts it at every login.
-Run it again to update. Then open the dashboard in Chrome, choose **Create new
-appointment**, and choose **Allow** when Chrome asks to let the site reach apps on
+Run it again to update after a dashboard release. Then open the dashboard in
+Chrome, choose **Create new appointment**, and choose **Allow** when Chrome asks to let the site reach apps on
 this device. Remove the helper with
 `python3 ~/.auction-desk/app/appointment_helper.py --uninstall`. Its log is
 `~/Library/Logs/AuctionDeskHelper.log`.
@@ -197,11 +197,23 @@ path of the `python3` that works with the harness if you have multiple installat
 Set `C2B_STAGE_EMAIL` to your CARS24 email in the launcher environment or use
 the CARS24 email in the harness checkout's Git configuration. Exact-slot
 bookings and QC use the harness's configured stage lead-service and PHP
-credentials, or the private Actions runner when this computer has none. Vehicles outside its saved catalogue profiles also need the stage
-vehicle catalogue credential. Configure those through the harness's existing
+credentials, or the private Actions runner when this computer has none. Vehicles
+outside its saved catalogue profiles also need the stage vehicle catalogue
+credential, here or as the runner's `CLI_VEHICLE_CATALOGUE_BASIC` secret. Without it
+the slots are shown, but nothing is booked. Configure those through the harness's existing
 credential setup or in the launcher environment. The form never receives them.
 
-Choose **Prefilled** to use the verified Lajpat Nagar Swift VXI preset. It
+Choose the **Appointment type** first. It fixes the car region and the store: `C2B`
+books at HI-Mumbai, region `27`, and `C2D` books at Lajpat Nagar, region `5`. Stage
+takes the region from the store, so a manual booking needs a store in that region.
+
+Choose **Random car** to give each appointment a random make and model from the
+cars in the harness's `fixtures/stage/dashboard-cars.json`. A car repeats only after
+every car has been used. The review lists the cars, and the results show which car
+each appointment got. Every listed car has a verified profile in the harness, so none
+needs the vehicle catalogue credential.
+
+Choose **Prefilled** (C2D only) to use the verified Lajpat Nagar Swift VXI preset. It
 preserves the preset's full inspection report settings, including blank
 insurance, Karnataka registration state `19`, and car region `5`.
 Choose **Manual entry** to edit the make, model, variant, their IDs, year,

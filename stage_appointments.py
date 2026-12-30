@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ ID_ALIASES = {"makeid": "makeId", "modelid": "modelId", "variantid": "variantId"
 FORM_FIELDS = MANUAL_FIELDS | {"count", "workers", "location", "slotTime"}
 PREFILL_ID = "lajpat-nagar-swift-qc"
 PREFILL_FIELDS = {"preset", "count", "workers"}
+RANDOM_FIELDS = {"random", "appointmentType", "count", "workers"}
 JOB_ID = re.compile(r"[0-9a-f]{32}")
 # Stage credentials an exact-slot booking through QC needs. Without both, the private runner creates the batch.
 CREDENTIAL_CHECK = """
@@ -96,6 +98,28 @@ class AppointmentJobs:
                       location=preset["location"], slotTime=preset.get("slotTime", ""))
         return {"id": PREFILL_ID, "fields": fields}
 
+    def _cars(self):
+        """The cars to pick from, and the store and car region each appointment type books."""
+        listed = read_json(self.harness / "fixtures" / "stage" / "dashboard-cars.json") or {}
+        return (listed["types"], listed["cars"]) if listed.get("types") and listed.get("cars") else ({}, {})
+
+    def _region(self, kind, types):
+        if not isinstance(kind, str) or kind not in types:
+            raise ValueError("Choose an available appointment type.")
+        return types[kind]["carRegion"]
+
+    def _random_payload(self, data):
+        types, cars = self._cars()
+        self._region(data.get("appointmentType"), types)
+        count = data.get("count")
+        if data["random"] is not True or data.keys() != RANDOM_FIELDS or type(count) is not int or not 1 <= count <= 1000:
+            raise ValueError("Random cars need an appointment type, a count and parallel workers.")
+        names = []
+        while len(names) < count:  # repeat a car only after every car has been used
+            names += random.sample(sorted(cars), min(len(cars), count - len(names)))
+        return {"action": "create", "appointmentType": data["appointmentType"], "cars": names,
+                "count": count, "workers": data["workers"]}
+
     def _local_credentials(self):
         """Report whether this computer holds the stage credentials. Their values never leave the harness."""
         try:
@@ -110,7 +134,8 @@ class AppointmentJobs:
         if unavailable:
             return {"available": False, "message": unavailable}
         message = "" if self.operator else "Set C2B_STAGE_EMAIL to your CARS24 email, then restart to create appointments."
-        result = {"available": True, "prefill": self._prefill()}
+        types, cars = self._cars()
+        result = {"available": True, "prefill": self._prefill(), "types": types, "carCount": len(cars)}
         if not self._local_credentials():
             message = message or self.runner.setup_error() or ""
             result["maxCount"] = MAX_BATCH
@@ -133,13 +158,23 @@ class AppointmentJobs:
     def plan(self, data):
         if error := self._setup_error():
             raise RuntimeError(error)
+        kind = None
         if "preset" in data:
             if data["preset"] != PREFILL_ID or data.keys() - PREFILL_FIELDS or not self._prefill():
                 raise ValueError("Choose the available prefilled appointment or use manual entry to change its fields.")
             payload = {**data, "action": "create"}
+        elif "random" in data:
+            kind = data.get("appointmentType")
+            payload = self._random_payload(data)
         else:
+            fields = dict(data)
+            if "appointmentType" in fields:
+                kind = fields.pop("appointmentType")
+                region = self._region(kind, self._cars()[0])
+                if str(fields.get("carRegion")) != str(region):
+                    raise ValueError(f"{kind} appointments use car region {region}.")
             manual = {}
-            for name, value in data.items():
+            for name, value in fields.items():
                 key = ID_ALIASES.get(name, name)
                 if key in manual:
                     raise ValueError(f"Duplicate manual field {key}.")
@@ -151,6 +186,8 @@ class AppointmentJobs:
         if not result or result["status"] != "PLANNED":
             raise ValueError((result or {}).get("error") or "The stage harness could not complete the plan.")
         result["planId"] = uuid4().hex
+        if kind:
+            result["appointmentType"] = kind
         with self.plan_lock:
             self.reviewed = (result["planId"], time.monotonic() + 600, payload, result)
         return result
@@ -206,7 +243,8 @@ class AppointmentJobs:
             _, _, payload, plan = self.reviewed
             if plan["planned"] != plan["requested"]:
                 raise ValueError("There are too few available slots for this batch. Adjust the count or booking location.")
-            local = self._local_credentials()
+            # Only the runner can check a car that this computer could not look up in the stage catalogue.
+            local = not plan.get("vehicleUnchecked") and self._local_credentials()
             if not local:
                 if error := self.runner.setup_error():
                     raise RuntimeError(error)
@@ -215,12 +253,17 @@ class AppointmentJobs:
             lease = self._claim()
             try:
                 directory.mkdir(mode=0o700)
-                write_json(directory / "job.json", {"status": "RUNNING", "rows": [], "requested": plan["requested"]})
+                write_json(directory / "job.json", self._new_job(plan))
             except OSError:
                 lease.close()
                 raise
             self._start(lease, self._create if local else self._create_remote, directory, payload, plan)
         return self.get(plan_id)
+
+    @staticmethod
+    def _new_job(plan):
+        kind = {"appointmentType": plan["appointmentType"]} if "appointmentType" in plan else {}
+        return {"status": "RUNNING", "rows": [], "requested": plan["requested"], **kind}
 
     def _create(self, lease, directory, payload, plan):
         with lease:
@@ -229,14 +272,13 @@ class AppointmentJobs:
             if not result:
                 result = read_json(checkpoint) or {"rows": []}
                 result.update(status="INTERRUPTED", error="The harness stopped before returning a result. Check any in-flight bookings before retrying.")
-            result.setdefault("requested", plan["requested"])
-            write_json(directory / "job.json", result)
+            write_json(directory / "job.json", {**self._new_job(plan), **result})
 
     def _create_remote(self, lease, directory, payload, plan):
         """Book through the private runner. It checks the slots again before it accepts a batch."""
         with lease:
             job_id = directory.name
-            job = {"status": "RUNNING", "rows": [], "requested": plan["requested"], "runUrl": run_url(job_id)}
+            job = {**self._new_job(plan), "runUrl": run_url(job_id)}
             # The runner sets these itself and refuses requests that supply them.
             fields = {key: value for key, value in payload.items() if key not in ("action", "until", "verifyViz")}
             request = self.runner.request("plan", self.operator, payload=fields)
@@ -250,6 +292,8 @@ class AppointmentJobs:
                     raise RunnerError("The stage runner did not check the slots in time.")
                 if checked["status"] != "PLANNED":
                     raise RunnerError(checked.get("error") or "The stage runner could not plan this batch.")
+                if checked.get("vehicleUnchecked"):
+                    raise RunnerError("This car has no saved profile, and the stage runner has no vehicle catalogue login to check it.")
                 if checked.get("planned") != plan["requested"] or checked.get("slots") != plan.get("slots"):
                     raise RunnerError("The available slots changed after your review. Check availability again.")
                 request = self.runner.request("create", self.operator, previous=request["requestId"])
@@ -315,8 +359,9 @@ class AppointmentJobs:
         for row in job.get("rows", []):
             viz = row.get("viz", {})
             rows.append({**{key: row.get(key) for key in ("index", "appointmentId", "carId", "status", "reached", "error")},
+                         **({"vehicle": row["vehicle"]} if row.get("vehicle") else {}),
                          "viz": {"status": viz.get("status", "NOT_CHECKED"), "fields": viz.get("fields", [])}})
-        return {**{key: job[key] for key in ("status", "requested", "planned", "unallocated", "unstarted", "inFlight", "error", "vizError", "runUrl") if job.get(key) is not None},
+        return {**{key: job[key] for key in ("status", "appointmentType", "requested", "planned", "unallocated", "unstarted", "inFlight", "error", "vizError", "runUrl") if job.get(key) is not None},
                 "id": job_id, "busy": busy, "rows": rows}
 
     def refresh_viz(self, job_id):
@@ -331,7 +376,9 @@ class AppointmentJobs:
             saved = read_json(directory / "checkpoint.json")
         if not saved or "expectedViz" not in saved:
             raise ValueError("There are no QC reports to verify for this job.")
-        appointments = {row["appointmentId"]: {"appointmentId": row["appointmentId"], "carId": row.get("carId")}
+        expected = {row.get("appointmentId"): {"expect": row["expectedViz"]} for row in saved.get("rows", []) if "expectedViz" in row}
+        appointments = {row["appointmentId"]: {"appointmentId": row["appointmentId"], "carId": row.get("carId"),
+                                               **expected.get(row["appointmentId"], {})}
                         for row in job["rows"] if row["appointmentId"] and row["reached"] == "qc-done"
                         and row["viz"]["status"] != "VERIFIED"}
         if not appointments:

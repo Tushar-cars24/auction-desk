@@ -251,7 +251,7 @@ td{font-size:13px}
 .appointment-mode{max-width:440px;margin-bottom:18px}
 .appointment-fields{margin:0;padding:0;border:0;min-width:0}
 #appointment-review{margin-top:16px}
-#appointment-slots{margin:8px 0 14px;padding-left:20px}
+#appointment-slots,#appointment-cars{margin:8px 0 14px;padding-left:24px}
 #appointment-job-error{margin:14px 20px}
 .appointment-table{min-width:440px}
 .appointment-table td small{display:block;margin-top:5px;overflow-wrap:anywhere}
@@ -271,3 +271,5 @@ td{font-size:13px}
 @media(max-width:480px){.setup-command{flex-direction:column;align-items:stretch}}
 #appointment-connect{margin-top:18px}
 .setup-guide a{color:var(--blue);text-decoration:underline}
+#view-appointments select{width:100%;height:42px;padding:0 12px;border:1px solid #dce4ef;border-radius:7px;background:#fff;color:var(--ink);font:inherit;font-size:14px}
+#appt-carRegion:read-only{background:var(--surface);color:var(--muted)}

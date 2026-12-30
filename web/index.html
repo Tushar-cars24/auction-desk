@@ -131,13 +131,19 @@
           <form id="appointment-form" class="panel" hidden>
             <div class="panel-heading"><h2>Vehicle and report details</h2></div>
             <div class="panel-body">
+              <div id="appt-type-field" class="field appointment-mode" hidden>
+                <label for="appt-type">Appointment type</label>
+                <select id="appt-type"></select>
+                <small id="appt-type-hint"></small>
+              </div>
               <div class="field appointment-mode">
                 <label for="appt-mode">Entry mode</label>
                 <select id="appt-mode">
+                  <option id="appt-random-option" value="random" disabled hidden>Random car</option>
                   <option id="appt-prefill-option" value="prefilled" disabled hidden>Prefilled</option>
                   <option value="manual" selected>Manual entry</option>
                 </select>
-                <small id="appt-mode-hint" hidden>Choose Manual entry to edit the prefilled values.</small>
+                <small id="appt-mode-hint" hidden></small>
               </div>
               <fieldset id="appt-fields" class="appointment-fields">
                 <legend class="sr-only">Vehicle, report and booking fields</legend>
@@ -151,7 +157,7 @@
                   <div class="field"><label for="appt-year">Manufacturing year</label><input id="appt-year" type="number" min="1900" max="2100" placeholder="2022" required></div>
                   <div class="field"><label for="appt-registrationStateId">Registration state ID</label><input id="appt-registrationStateId" type="number" min="1" max="2147483647" required><small>1 Delhi, 2 Haryana, 3 Uttar Pradesh, 14 Maharashtra, 19 Karnataka</small></div>
                   <div class="field"><label for="appt-insuranceType">Insurance type</label><select id="appt-insuranceType"><option value="">Blank</option><option>Comprehensive</option><option>Zero Depreciation</option><option>3rd Party</option><option>Insurance Expired</option></select></div>
-                  <div class="field"><label for="appt-carRegion">Car region ID</label><input id="appt-carRegion" type="number" min="1" max="2147483647" required><small>Use the selected store's stage region.</small></div>
+                  <div class="field"><label for="appt-carRegion">Car region ID</label><input id="appt-carRegion" type="number" min="1" max="2147483647" required><small>27 for C2B, 5 for C2D. It must match the store's stage region.</small></div>
                 </div>
                 <div class="form-divider"></div>
                 <h3>Booking location</h3>
@@ -174,6 +180,7 @@
               <div class="settings-actions"><button id="appointment-plan" type="submit" class="button primary" disabled>Check availability</button></div>
               <div id="appointment-review" class="notice info" hidden>
                 <p id="appointment-plan-summary" role="status"></p>
+                <ol id="appointment-cars" hidden></ol>
                 <ul id="appointment-slots"></ul>
                 <button id="appointment-create" type="button" class="button primary" disabled>Create appointments</button>
               </div>

@@ -172,6 +172,63 @@ test("stage form preserves blank insurance and renders appointment, car and Viz 
   assert.equal(calls.at(-1).url, "/api/appointments/sample-job/viz");
 });
 
+test("appointment type fixes the car region and random cars are listed for review and in the results", async () => {
+  const lajpat = { storeId: 16, storeName: "Lajpat Nagar", storeCityId: 2, stateId: 1, zoneId: 74, lat: 7.63, lng: 80.81 };
+  const mumbai = { storeId: 108, storeName: "HI-Mumbai", storeCityId: 2378, stateId: 14, zoneId: 12, lat: 19.08, lng: 72.88 };
+  const swift = { make: "Maruti Suzuki", makeId: 21, model: "Swift", modelId: 146, variant: "VXI", variantId: 7406, year: 2022,
+    registrationStateId: 19, insuranceType: "", carRegion: 5, location: lajpat, slotTime: "18:00" };
+  const cars = [{ year: 2022, make: "Volkswagen", model: "Polo", variant: "HIGHLINE" }, { year: 2013, make: "Honda", model: "Accord", variant: "2.4 MT" }];
+  const types = { C2D: { carRegion: 5, location: lajpat, slotTime: "18:00" }, C2B: { carRegion: 27, location: mumbai, slotTime: "18:00" } };
+  const load = async (config) => {
+    const calls = [];
+    const harness = dashboardHarness([], { fetch: async (url, options) => {
+      const body = options.body ? JSON.parse(options.body) : null;
+      calls.push(body);
+      const rows = [{ appointmentId: "10011112223", carId: 455364, status: "PASS", reached: "qc-done", viz: { status: "PENDING", fields: [] }, vehicle: cars[0] }];
+      const result = url.endsWith("/config") ? { available: true, canCreate: true, ...config }
+        : url.endsWith("/plan") ? { planId: "job", requested: 2, planned: 2, appointmentType: "C2B", vehicles: cars, vehicleUnchecked: true,
+          expectedViz: { carRegion: 27 }, bookingLocation: mumbai, slots: [{ date: "2026-12-30", time: "18:00:00" }] }
+        : body ? { id: "job", status: "PARTIAL", appointmentType: "C2B", requested: 2, busy: false, rows } : { job: null };
+      return { ok: true, json: async () => result };
+    } });
+    harness.dashboard.bindEvents();
+    await harness.dashboard.loadAppointments();
+    const input = (name) => harness.document.getElementById("appt-" + name);
+    return { calls, harness, input, set: async (name, value) => { input(name).value = value; await input(name).trigger("change"); } };
+  };
+  const { calls, harness, input, set } = await load({ prefill: { id: "lajpat-nagar-swift-qc", fields: swift }, types, carCount: 10 });
+  const review = () => harness.dashboard.reviewAppointments({ preventDefault() {} });
+  input("count").value = 2;
+  input("workers").value = 1;
+  assert.deepEqual([input("type").value, input("mode").value, input("type-field").hidden], ["C2D", "prefilled", false]);
+  assert.equal(input("carRegion").readOnly, true);
+
+  await set("type", "C2B");  // The prefilled store belongs to the C2D region.
+  assert.deepEqual([input("mode").value, input("prefill-option").disabled, input("fields").hidden], ["random", true, true]);
+  assert.match(input("type-hint").textContent, /HI-Mumbai, car region 27/);
+  await review();
+  assert.deepEqual(calls.at(-1), { random: true, appointmentType: "C2B", count: 2, workers: 1 });
+  assert.match(harness.elements.get("appointment-plan-summary").textContent, /C2B at HI-Mumbai, car region 27\..*no saved profile.*books nothing/);
+  assert.match(harness.elements.get("appointment-cars").textContent, /2022 Volkswagen Polo HIGHLINE2013 Honda Accord/);
+  await harness.dashboard.launchAppointments();
+  assert.match(harness.elements.get("appointment-rows").textContent, /4553642022 Volkswagen Polo/);
+  assert.match(harness.elements.get("appointment-progress").textContent, /^C2B · /);
+
+  await set("mode", "manual");
+  assert.deepEqual([input("carRegion").value, input("storeId").value, input("fields").hidden], ["27", "108", false]);
+  input("model").value = "Dzire";
+  await set("type", "C2D");
+  assert.deepEqual([input("carRegion").value, input("storeId").value, input("model").value], ["5", "16", "Dzire"]);
+  await review();
+  assert.deepEqual([calls.at(-1).appointmentType, calls.at(-1).carRegion, calls.at(-1).location.storeId], ["C2D", 5, 16]);
+
+  const older = await load({ prefill: { id: "lajpat-nagar-swift-qc", fields: swift } });
+  assert.deepEqual([older.input("type-field").hidden, older.input("random-option").disabled, older.input("mode").value], [true, true, "prefilled"]);
+  await older.set("mode", "manual");
+  await older.harness.dashboard.reviewAppointments({ preventDefault() {} });
+  assert.equal("appointmentType" in older.calls.at(-1), false);
+});
+
 test("history refresh reconciles a short run completed before its first poll", async () => {
   const completed = { id: "short-run", status: "completed", processed: 1, total: 1 };
   const harness = dashboardHarness([completed]);

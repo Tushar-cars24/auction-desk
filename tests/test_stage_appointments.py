@@ -29,6 +29,8 @@ if "preset" in payload:
     expect.update(registrationCityId=0, duplicateKey="Yes")
 if "--plan" in sys.argv:
     result = {"status": "PLANNED", "requested": payload["count"], "planned": 1, "expectedViz": expect}
+    if "cars" in payload:
+        result.update(planned=payload["count"], vehicleUnchecked=True, vehicles=[{"model": name} for name in payload["cars"]])
 elif payload["action"] == "verify":
     row["viz"]["status"] = "VERIFIED"
     result = {"status": "PASS", "rows": [row]}
@@ -52,6 +54,9 @@ FORM = {
     "location": {"storeId": 16, "storeName": "Lajpat Nagar", "storeCityId": 2, "stateId": 1,
                  "zoneId": 74, "lat": 7.63, "lng": 80.81},
 }
+CARS = {"types": {"C2B": {"carRegion": 27, "location": {**FORM["location"], "storeId": 108, "storeName": "HI-Mumbai"}},
+                  "C2D": {"carRegion": 5, "location": FORM["location"]}},
+        "cars": {f"car-{number}": {"model": f"Model {number}"} for number in range(10)}}
 PRESET_INFO = {"until": "qc-done", "car": "swift-petrol", "verifyViz": True, "location": FORM["location"], "slotTime": "18:00",
                "expect": {"registrationStateId": 19, "insuranceType": "", "carRegion": 5, "registrationCityId": 0}}
 
@@ -72,6 +77,7 @@ class StageAppointmentTests(unittest.TestCase):
         (fixtures / "dashboard-presets.json").write_text(json.dumps({"lajpat-nagar-swift-qc": PRESET_INFO}))
         vehicle = {key: FORM[key] for key in ("make", "makeId", "model", "modelId", "variant", "variantId", "year")}
         (fixtures / "cars.json").write_text(json.dumps({"cars": {"swift-petrol": vehicle}}))
+        (fixtures / "dashboard-cars.json").write_text(json.dumps(CARS))
         with mock.patch.dict(os.environ, {"C2B_STAGE_EMAIL": "tester@cars24.com"}):
             self.jobs = AppointmentJobs(self.root, self.root / "state")
         self.server = DashboardServer(appointment_jobs=self.jobs)
@@ -158,6 +164,34 @@ class StageAppointmentTests(unittest.TestCase):
         self.assertEqual(job["rows"][0]["appointmentId"], "10011112223")
         calls = [json.loads(line)["payload"] for line in (self.root / "calls.jsonl").read_text().splitlines()]
         self.assertEqual(calls, [{**preset, "action": "create"}] * 2)
+
+    def test_random_cars_come_from_the_list_and_differ_until_all_are_used(self):
+        config = self.call("/config")[1]
+        self.assertEqual((config["types"], config["carCount"]), (CARS["types"], 10))
+        ask = {"random": True, "appointmentType": "C2B", "count": 12, "workers": 1}
+        orders = set()
+        for _ in range(4):
+            status, plan = self.call("/plan", ask)
+            self.assertEqual((status, plan["appointmentType"]), (200, "C2B"))
+            payload = json.loads((self.root / "calls.jsonl").read_text().splitlines()[-1])["payload"]
+            names = payload.pop("cars")
+            self.assertEqual(payload, {"action": "create", "appointmentType": "C2B", "count": 12, "workers": 1})
+            self.assertEqual((set(names[:10]), len(names)), (set(CARS["cars"]), 12))
+            self.assertNotEqual(names[10], names[11])
+            self.assertEqual([car["model"] for car in plan["vehicles"]], names)
+            orders.add(tuple(names))
+        self.assertGreater(len(orders), 1)
+        for change in ({"carRegion": 5}, {"appointmentType": "PDI"}, {"appointmentType": ["C2B"]}, {"count": 0},
+                       {"count": True}, {"random": False}, {"cars": ["car-1"]}):
+            self.assertEqual(self.call("/plan", {**ask, **change})[0], 400, change)
+
+    def test_appointment_type_fixes_the_car_region_for_manual_entry(self):
+        for kind, region, allowed in (("C2D", 5, 200), ("C2B", 27, 200), ("C2D", 27, 400), ("C2B", 5, 400), ("PDI", 5, 400)):
+            status, reply = self.call("/plan", {**FORM, "carRegion": region, "appointmentType": kind})
+            self.assertEqual(status, allowed, (kind, region, reply))
+        self.assertRegex(self.call("/plan", {**FORM, "appointmentType": "C2B"})[1]["error"], "C2B appointments use car region 27")
+        payload = json.loads((self.root / "calls.jsonl").read_text().splitlines()[0])["payload"]
+        self.assertNotIn("appointmentType", payload)
 
     def test_abandoned_checkpoint_preserves_in_flight_appointments(self):
         directory = self.jobs.jobs / ("a" * 32)
