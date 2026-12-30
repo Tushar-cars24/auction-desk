@@ -1535,3 +1535,47 @@ test("the HTML provides one shared token input, five over options, and one monit
   assert.match(html, /Automatically sent with every API call/);
   assert.match(html, /data-view="over"/);
 });
+
+test("each PAI section reviews its own cars and amounts without touching the other or the Run tab", async () => {
+  const uiPresets = presets.map((preset) => ({ ...preset, carIds: [] }));
+  const previews = [];
+  const harness = browserHarness({ withoutTokenMeta: true, handle: async (requestPath, options) => {
+    if (requestPath === "/api/bootstrap") return Response.json({ presets: uiPresets, defaults: { ...defaults, delaySeconds: 1, timeoutSeconds: 30 }, runtime: { version: "1.1.0", mode: "browser" } });
+    if (requestPath === "/api/runs") return Response.json({ runs: [] });
+    assert.equal(requestPath, "/api/preview");
+    const input = JSON.parse(options.body);
+    previews.push(input);
+    return Response.json({ ...input, name: "PAI", count: 1, carIds: ["101"], requests: [{ url: "https://example.test", payload: {}, steps: [] }] });
+  } });
+  await harness.dashboard.initialize();
+  const input = (type, name) => harness.document.getElementById(`pai-${type}-${name}`);
+  assert.equal(input("ocb", "review-button").disabled, false);
+  for (const type of ["ocb", "c2d"]) {
+    input(type, "user").value = "";
+    input(type, "car-ids").value = "101";
+    await input(type, "form").trigger("submit", { preventDefault() {} });
+    assert.match(input(type, "error").textContent, /dealer engine user/);
+    input(type, "user").value = "operator@example.test";
+  }
+  assert.equal(previews.length, 0);
+  input("c2d", "car-ids").value = "202, 0202";
+  await input("c2d", "form").trigger("input");
+  assert.equal(input("c2d", "count").textContent, "1 car");
+  input("c2d", "price").value = "700000";
+  input("c2d", "bid").value = "650000";
+  for (const type of ["ocb", "c2d"]) await input(type, "form").trigger("submit", { preventDefault() {} });
+  assert.deepEqual(previews.map((item) => [item.type, item.workflow, item.carIds, item.payload.requestedHb, item.bid.payload.bidAmount]), [
+    ["ocb", "auction_bid_over_pai", "101", 600000, 540000], ["c2d", "auction_bid_over_pai", "202, 0202", 700000, 650000],
+  ]);
+  assert.equal(harness.dashboard.state.type, "live");
+  assert.equal(harness.document.getElementById("review-dialog").open, true);
+});
+
+test("the PAI view has an OCB and a C2D section, no Live section, and shares the run monitor", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
+  const view = html.slice(html.indexOf('id="view-pai"'), html.indexOf('id="results-panel"'));
+  assert.deepEqual([...view.matchAll(/<form id="([^"]+)"/g)].map((match) => match[1]), ["pai-ocb-form", "pai-c2d-form"]);
+  assert.match(html, /data-view="pai"/);
+  const ids = [...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(new Set(ids).size, ids.length);
+});

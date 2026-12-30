@@ -86,6 +86,20 @@ unless the run is stopped. **View details** shows each step's request, response,
 and status; chained CSV exports contain one row per step, including skipped
 steps. See [workflow behavior and acknowledgement rules](docs/workflows.md).
 
+## Raise a PAI
+
+The **PAI** tab has one section for OCB and one for Touch & Buy (C2D). Live auctions
+have no PAI. Enter car IDs, the requested price, the bid amount, and your dealer
+engine user. For each car the run:
+
+1. starts the auction;
+2. places the bid;
+3. marks the auction over;
+4. sends the start request again with `"requestType": "retail"` to raise the PAI.
+
+Stage raises a PAI only when the car has a verified highest bid. Otherwise the same
+request starts another OCB auction, and the run reports an error for that car.
+
 ## Mark auctions over
 
 Open **Auction over** in the sidebar and choose **Manual auction over**, **Live

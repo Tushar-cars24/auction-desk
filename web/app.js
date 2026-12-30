@@ -16,8 +16,10 @@
     auction_only: "Only run auction",
     auction_bid: "Run auction and place bid",
     auction_bid_over: "Run auction, place bid and mark over",
+    auction_bid_over_pai: "Run auction, place bid, mark over and raise PAI",
   };
   const overLabels = { manual: "Manual auction over", live: "Live auction over", ocb: "OCB auction over", c2d: "Touch & Buy auction over", all: "All auction over" };
+  const paiTypes = ["ocb", "c2d"];
   const bidParameterSpecs = [
     { key: "requestedHb", label: "Requested highest bid", unit: "₹", min: 0 },
     { key: "requestedC24Quote", label: "Requested C24 quote", unit: "₹", min: 0 },
@@ -270,10 +272,10 @@
     notice("form-error", "");
   }
   function setView(view, focus = true) {
-    const views = { run: "Run auction", over: "Auction over", appointments: "Create new appointment", history: "Run history", settings: "Connection settings" };
+    const views = { run: "Run auction", over: "Auction over", pai: "PAI", appointments: "Create new appointment", history: "Run history", settings: "Connection settings" };
     if (!Object.hasOwn(views, view)) view = "run";
     state.view = view;
-    $("results-panel").hidden = !["run", "over"].includes(view);
+    $("results-panel").hidden = !["run", "over", "pai"].includes(view);
     for (const name of Object.keys(views)) $("view-" + name).hidden = name !== view;
     for (const nav of document.querySelectorAll("[data-view]")) {
       const selected = nav.dataset.view === view;
@@ -690,20 +692,48 @@
     }
     return input;
   }
-  async function review(event, over = false) {
+  function updatePai(type) {
+    const values = $(`pai-${type}-car-ids`).value.trim().split(/[\s,;]+/).filter(Boolean);
+    const count = new Set(values.map((id) => id.replace(/^0+(?=\d)/, ""))).size;
+    $(`pai-${type}-count`).textContent = `${count.toLocaleString()} ${count === 1 ? "car" : "cars"}`;
+    notice(`pai-${type}-error`, "");
+  }
+  function paiConfigInput(type) {
+    const field = (name) => $(`pai-${type}-${name}`).value.trim();
+    const amount = (name, label) => {
+      if (!field(name) || !Number.isFinite(Number(field(name))) || Number(field(name)) <= 0) throw new Error(`Enter a positive ${label}.`);
+      return Number(field(name));
+    };
+    const preset = state.presets.find((item) => item.id === type);
+    if (!field("car-ids")) throw new Error("Enter at least one car ID.");
+    const requestedHb = amount("price", "requested price");
+    const bidAmount = amount("bid", "bid amount");
+    if (!field("user")) throw new Error("Enter your dealer engine user.");
+    const session = sessionInput();
+    return {
+      type, workflow: "auction_bid_over_pai", carIds: field("car-ids"), session,
+      baseUrl: state.settings.bidBaseUrl, headers: copy(preset.headers),
+      stepDelaySeconds: optionNumber(`pai-${type}-step-delay`, "Step delay", 0, 60),
+      delaySeconds: state.defaults.delaySeconds, timeoutSeconds: state.defaults.timeoutSeconds,
+      verifyTls: browserMode || state.settings.verifyTls,
+      payload: { ...copy(preset.payload), requestedHb, dealer_engine_user: field("user") },
+      bid: { ...session, payload: { ...copy(preset.bidPayload), bidAmount } },
+    };
+  }
+  async function review(event, over = false, pai = null) {
     event.preventDefault();
-    const errorId = over ? "over-error" : "form-error";
+    const errorId = over ? "over-error" : pai ? `pai-${pai}-error` : "form-error";
     notice(errorId, "");
-    const button = $(over ? "over-review-button" : "review-button");
+    const button = $(over ? "over-review-button" : pai ? `pai-${pai}-review-button` : "review-button");
     button.disabled = true;
     try {
-      const input = over ? overConfigInput() : configInput();
+      const input = over ? overConfigInput() : pai ? paiConfigInput(pai) : configInput();
       const sessionKey = JSON.stringify(sessionInput());
       const generation = state.overGeneration;
       const preview = await json("/api/preview", input);
       if (sessionKey !== JSON.stringify(sessionInput()) || (over && generation !== state.overGeneration)) throw new Error("The session or auction selection changed. Review the current configuration again.");
       state.reviewed = copy(input);
-      $("review-title").textContent = over ? "Review auction over" : "Review your auction run";
+      $("review-title").textContent = over ? "Review auction over" : pai ? "Review your PAI run" : "Review your auction run";
       $("review-intro").textContent = `${preview.name} · ${workflowName(preview.workflow || input.workflow)} · ${preview.count} ${preview.count === 1 ? "car" : "cars"}`;
       $("review-url").textContent = preview.requests[0].url;
       $("preview-car").textContent = `CAR ${preview.carIds[0]}`;
@@ -727,7 +757,7 @@
       const warnings = [];
       if (preview.duplicateCount) warnings.push(`${preview.duplicateCount} duplicate ${preview.duplicateCount === 1 ? "ID was" : "IDs were"} removed. Each car will run once.`);
       if (!preview.verifyTls) warnings.push("Server certificate verification is disabled.");
-      if (["auction_bid", "auction_bid_over"].includes(input.workflow) && !input.session.token) warnings.push("A session token is needed for a real bid workflow. You can dry run this plan without one.");
+      if (["auction_bid", "auction_bid_over", "auction_bid_over_pai"].includes(input.workflow) && !input.session.token) warnings.push("A session token is needed for a real bid workflow. You can dry run this plan without one.");
       if (over) warnings.push("This run marks the reviewed cars over. It does not start auctions or place bids.");
       notice("review-warning", warnings.join(" "));
       notice("review-error", "");
@@ -1047,6 +1077,10 @@
       } catch (error) { notice("settings-message", error.message, "error"); }
     });
     $("reset-connection").addEventListener("click", () => { $("base-url").value = state.defaults.baseUrl; $("bid-base-url").value = state.defaults.bidBaseUrl; $("verify-tls").checked = browserMode || state.defaults.verifyTls; notice("settings-message", "Staging defaults restored. Save connection to apply.", "info"); });
+    for (const type of paiTypes) {
+      $(`pai-${type}-form`).addEventListener("submit", (event) => review(event, false, type));
+      $(`pai-${type}-form`).addEventListener("input", () => updatePai(type));
+    }
     $("quit-app").addEventListener("click", quitApp);
   }
   async function initialize() {
@@ -1066,6 +1100,14 @@
       selectType("live"); fillSettings();
       $("over-delay").value = bootstrap.defaults.delaySeconds; $("over-timeout").value = bootstrap.defaults.timeoutSeconds;
       updateOver();
+      for (const type of paiTypes) {
+        const preset = state.presets.find((item) => item.id === type);
+        if (!preset) continue;
+        $(`pai-${type}-price`).value = preset.payload.requestedHb; $(`pai-${type}-bid`).value = preset.bidPayload.bidAmount;
+        $(`pai-${type}-user`).value = preset.payload.dealer_engine_user;
+        $(`pai-${type}-step-delay`).value = bootstrap.defaults.stepDelaySeconds ?? 1;
+        $(`pai-${type}-review-button`).disabled = false;
+      }
       $("review-button").disabled = false;
       await refreshHistory();
       if (state.runs.length) showRun(state.runs.find((run) => run.status === "running") || state.runs[0]);

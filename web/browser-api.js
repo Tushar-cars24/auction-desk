@@ -25,8 +25,9 @@
     auction_only: { label: "Auction only", steps: ["auction"] },
     auction_bid: { label: "Auction + bid", steps: ["auction", "bid"] },
     auction_bid_over: { label: "Auction + bid + mark over", steps: ["auction", "bid", "over"] },
+    auction_bid_over_pai: { label: "Auction + bid + mark over + PAI", steps: ["auction", "bid", "over", "pai"] },
   };
-  const STEP_LABELS = { auction: "Start auction", bid: "Place bid", over: "Mark auction over" };
+  const STEP_LABELS = { auction: "Start auction", bid: "Place bid", over: "Mark auction over", pai: "Raise PAI" };
   const BID_TEMPLATE = {
     carId: null, auctionType: "", bidAmount: 540000, highestBidder: false,
     isMaxBid: false, isParticipated: false, oneClickBuy: true, tokenNo: "",
@@ -401,6 +402,16 @@
       return body?.detail?.bidSuccess === true ? { confirmed: true, acknowledgement: "confirmed", error: null }
         : { confirmed: false, acknowledgement: body?.detail?.bidSuccess === false ? "rejected" : "unconfirmed", error: body?.detail?.bidSuccess === false ? "The bid API reported bidSuccess false." : "The bid API did not confirm detail.bidSuccess true; mark over was not sent." };
     }
+    const raised = positiveId(body?.detail?.requestedC24QuoteId);
+    if (step === "pai") {
+      // The same endpoint starts another OCB, with an auction ID, when stage
+      // finds no verified highest bid to raise the PAI against.
+      if (body?.status === 201 && raised) return { confirmed: true, acknowledgement: "confirmed", error: null };
+      return { confirmed: false, acknowledgement: "unconfirmed", error: positiveId(body?.detail?.auctionId)
+        ? "No PAI was raised. Stage started another OCB auction because it found no verified bid that qualifies for a PAI."
+        : "The API did not confirm a raised PAI with a requested quote ID." };
+    }
+    if (raised && !positiveId(body.detail.auctionId)) return { confirmed: false, acknowledgement: "unconfirmed", error: "Stage raised a PAI instead of starting an auction because this car already has a verified bid; later steps were not sent." };
     const accepted = body?.status === 201 && positiveId(body?.detail?.auctionId)
       && (type !== "live" || body.detail.success === true);
     return accepted ? { confirmed: true, acknowledgement: "confirmed", error: null }
@@ -470,6 +481,7 @@
       if (!preset) throw new ApiError("Choose Live, OCB, or Touch & Buy (C2D).");
       const workflow = option(data, "workflow", over ? "over_only" : "auction_only");
       if (typeof workflow !== "string" || !own(WORKFLOWS, workflow) || (over !== (workflow === "over_only"))) throw new ApiError("Choose a supported auction workflow.");
+      if (workflow === "auction_bid_over_pai" && !["ocb", "c2d"].includes(preset.id)) throw new ApiError("PAI is available only for OCB and Touch & Buy (C2D).");
       const overSource = option(data, "overSource", "manual");
       if (over && !OVER_SOURCES.includes(overSource)) throw new ApiError("Choose manual, Live, OCB, Touch & Buy, or all auction over.");
       const shared = sharedSession(data, bootstrap.defaults.deviceId);
@@ -509,8 +521,9 @@
     }
 
     _stepFor(config, id, step) {
-      if (step === "auction") {
+      if (step === "auction" || step === "pai") {
         const item = requestFor(config, id);
+        if (step === "pai") item.payload.requestType = "retail";
         return { step, label: STEP_LABELS[step], url: item.url, headers: sessionHeaders(item.headers, config.session), payload: item.payload };
       }
       if (step === "bid") {

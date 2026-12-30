@@ -1325,3 +1325,41 @@ test("All discovery includes grouped Touch & Buy cars after both legacy catalogs
   assert.equal(requests.length, 3);
   assert.equal(requests.some((url) => url.includes("trigger/over")), false);
 });
+
+test("PAI starts, bids, marks over, then resends the start as retail for OCB and C2D", async () => {
+  for (const type of ["ocb", "c2d"]) {
+    const seen = [];
+    const api = create(async (url, options) => {
+      const body = JSON.parse(options.body);
+      seen.push([url.replace(origin, ""), body]);
+      return body.requestType === "retail" ? Response.json({ status: 201, detail: { requestedC24QuoteId: 777, currentHb: 540000 } }) : acceptedStep(url);
+    });
+    const started = await api.start(chain({ type, workflow: "auction_bid_over_pai", carIds: [123] }));
+    const run = await complete(api, started.id);
+    assert.deepEqual([run.succeeded, run.failed], [1, 0]);
+    assert.deepEqual(seen.map(([route]) => route), ["/v1/requestBid", "/v1/bid", "/v1/auction/trigger/over", "/v1/requestBid"]);
+    assert.equal(seen[0][1].requestType, "pll");
+    assert.deepEqual(seen[3][1], { ...seen[0][1], requestType: "retail" });
+  }
+});
+
+test("PAI reports a replacement OCB or a missing quote ID, stops on a failed step, and refuses Live", async () => {
+  const outcome = async (pai, over = true) => {
+    let count = 0;
+    const api = create(async (url, options) => {
+      count++;
+      if (url.endsWith("/trigger/over")) return Response.json(over);
+      return JSON.parse(options.body).requestType === "retail" ? Response.json({ status: 201, detail: pai }) : acceptedStep(url);
+    });
+    const started = await api.start(chain({ workflow: "auction_bid_over_pai", carIds: [123] }));
+    const run = await complete(api, started.id);
+    return { count, error: run.results[0].steps.find((step) => step.status === "error")?.error, steps: run.results[0].steps.map((step) => step.status) };
+  };
+  assert.match((await outcome({ auctionId: 999 })).error, /started another OCB/);
+  assert.match((await outcome({})).error, /did not confirm a raised PAI/);
+  const stopped = await outcome({ requestedC24QuoteId: 777 }, false);
+  assert.deepEqual([stopped.count, stopped.steps], [3, ["success", "success", "error", "skipped"]]);
+  const response = await call(create(), "/api/runs", chain({ type: "live", workflow: "auction_bid_over_pai" }));
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /PAI is available only for OCB/);
+});

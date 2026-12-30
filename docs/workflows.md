@@ -10,6 +10,9 @@ All requests for a car finish before the next car begins. The configured delay
 between steps is separate from the delay between cars. Neither engine retries a
 request automatically or follows a redirect for these mutations.
 
+The **PAI** tab runs a fourth workflow, for OCB and Touch & Buy only: start, bid,
+mark over, then raise the PAI. Both runners refuse it for Live.
+
 ## Request sequence
 
 All stages use the selected API origin, normally
@@ -21,6 +24,7 @@ All stages use the selected API origin, normally
 | OCB / Touch & Buy start | `POST /v1/requestBid` | Selected numeric car ID. |
 | Place bid | `POST /v1/bid` | Numeric car ID, selected bid amount and flags, session token. |
 | Mark over | `POST /v1/auction/trigger/over` | Body contains only the numeric `carId`. |
+| Raise PAI | `POST /v1/requestBid` | The start request again, with `requestType: "retail"`. |
 
 The bid template preserves the supplied fields: `auctionType`, `highestBidder`,
 `isMaxBid`, `isParticipated`, `oneClickBuy`, `applyHighestBidDnpLogic`, and
@@ -52,6 +56,7 @@ request. `ServiceResponse` serializes its business response under `detail`.
 | OCB / Touch & Buy start | Numeric `status: 201` and a positive `detail.auctionId`. A quote ID alone is insufficient. |
 | Bid | `detail.bidSuccess: true`, with no failure envelope. |
 | Mark over | The response body parses as the literal boolean `true`. |
+| Raise PAI | Numeric `status: 201` and a positive `detail.requestedC24QuoteId`. An `auctionId` instead means stage started another OCB, so no PAI was raised. |
 
 Failure flags, error envelopes, missing acknowledgements, HTTP errors, timeouts,
 and unreadable responses prevent subsequent stages for that car. They appear in

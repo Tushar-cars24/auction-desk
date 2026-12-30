@@ -22,6 +22,7 @@
       <nav>
         <button class="nav-item active" data-view="run" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Run auction<span class="nav-key">01</span></button>
         <button class="nav-item" data-view="over"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>Auction over</button>
+        <button class="nav-item" data-view="pai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5m-6 6 6-6 6 6"/></svg>PAI</button>
         <button class="nav-item" data-view="appointments"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h8m-4-3v6"/></svg>Create new appointment</button>
         <button class="nav-item" data-view="history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 6M3 4v7h7M12 7v5l3 2"/></svg>Run history<span id="history-count" class="nav-count">0</span></button>
         <button class="nav-item" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>Connection settings</button>
@@ -113,6 +114,45 @@
               <aside class="run-summary" aria-labelledby="over-summary-title"><section class="panel summary-panel"><div class="panel-heading"><h2 id="over-summary-title">Auction-over summary</h2></div><div class="panel-body"><div class="summary-selected"><span class="summary-type-badge over">OVER</span><div><strong id="over-summary-mode">Manual auction over</strong><span>Mark the reviewed cars over</span></div></div><dl class="summary-list"><div><dt>Unique cars</dt><dd id="over-summary-count">0</dd></div></dl><div class="endpoint-summary"><span>API DESTINATION</span><strong id="over-summary-host">Connecting…</strong><code>/v1/auction/trigger/over</code></div><div id="over-error" class="notice error compact" role="alert" hidden></div><button type="submit" id="over-review-button" class="button primary full-width" disabled>Review auction over</button><p class="review-help">Fetch and review first. Mark-over requests are sent only after you start the reviewed run. A dry run is also available.</p></div></section></aside>
             </div>
           </form>
+        </section>
+
+        <section id="view-pai" class="view" aria-labelledby="pai-title" hidden>
+          <div class="page-heading"><div><h1 id="pai-title">Raise PAI</h1><p>For each car: start the auction, place the bid, mark it over, then raise the PAI.</p></div></div>
+          <p class="notice info">Stage raises a PAI only when the car has a verified highest bid. Otherwise the last step starts another OCB, and the run shows an error for that car.</p>
+          <div class="pai-grid">
+            <form id="pai-ocb-form" class="panel" novalidate aria-labelledby="pai-ocb-title">
+              <div class="panel-heading"><h2 id="pai-ocb-title">OCB</h2><span class="summary-type-badge ocb">OCB</span></div>
+              <div class="panel-body">
+                <div class="field-heading"><label for="pai-ocb-car-ids">Car IDs <span class="required">*</span></label><span id="pai-ocb-count" class="field-hint">0 cars</span></div>
+                <textarea id="pai-ocb-car-ids" rows="4" spellcheck="false" placeholder="e.g. 123456, 123457" aria-describedby="pai-ocb-id-help"></textarea>
+                <p id="pai-ocb-id-help" class="field-hint">Separate IDs with a comma, space, or new line.</p>
+                <div class="field-grid">
+                  <div class="field"><label for="pai-ocb-price">Requested price <span class="unit-label">₹</span></label><input id="pai-ocb-price" type="number" min="1" step="1"><small>Sent when starting the auction and raising the PAI.</small></div>
+                  <div class="field"><label for="pai-ocb-bid">Bid amount <span class="unit-label">₹</span></label><input id="pai-ocb-bid" type="number" min="1" step="1"><small>Placed after the auction starts.</small></div>
+                  <div class="field"><label for="pai-ocb-user">Dealer engine user <span class="required">*</span></label><input id="pai-ocb-user" type="text" autocomplete="off" spellcheck="false"><small>Sent with both auction requests.</small></div>
+                  <div class="field"><label for="pai-ocb-step-delay">Delay between steps <span class="unit-label">seconds</span></label><input id="pai-ocb-step-delay" type="number" min="0" max="60" step="0.1" value="1"><small>Each step waits for the one before it to succeed.</small></div>
+                </div>
+                <div id="pai-ocb-error" class="notice error compact" role="alert" hidden></div>
+                <button type="submit" id="pai-ocb-review-button" class="button primary full-width" disabled>Review OCB PAI</button>
+              </div>
+            </form>
+            <form id="pai-c2d-form" class="panel" novalidate aria-labelledby="pai-c2d-title">
+              <div class="panel-heading"><h2 id="pai-c2d-title">Touch &amp; Buy</h2><span class="summary-type-badge c2d">C2D</span></div>
+              <div class="panel-body">
+                <div class="field-heading"><label for="pai-c2d-car-ids">Car IDs <span class="required">*</span></label><span id="pai-c2d-count" class="field-hint">0 cars</span></div>
+                <textarea id="pai-c2d-car-ids" rows="4" spellcheck="false" placeholder="e.g. 123456, 123457" aria-describedby="pai-c2d-id-help"></textarea>
+                <p id="pai-c2d-id-help" class="field-hint">Separate IDs with a comma, space, or new line.</p>
+                <div class="field-grid">
+                  <div class="field"><label for="pai-c2d-price">Requested price <span class="unit-label">₹</span></label><input id="pai-c2d-price" type="number" min="1" step="1"><small>Sent when starting the auction and raising the PAI.</small></div>
+                  <div class="field"><label for="pai-c2d-bid">Bid amount <span class="unit-label">₹</span></label><input id="pai-c2d-bid" type="number" min="1" step="1"><small>Placed after the auction starts.</small></div>
+                  <div class="field"><label for="pai-c2d-user">Dealer engine user <span class="required">*</span></label><input id="pai-c2d-user" type="text" autocomplete="off" spellcheck="false"><small>Sent with both auction requests.</small></div>
+                  <div class="field"><label for="pai-c2d-step-delay">Delay between steps <span class="unit-label">seconds</span></label><input id="pai-c2d-step-delay" type="number" min="0" max="60" step="0.1" value="1"><small>Each step waits for the one before it to succeed.</small></div>
+                </div>
+                <div id="pai-c2d-error" class="notice error compact" role="alert" hidden></div>
+                <button type="submit" id="pai-c2d-review-button" class="button primary full-width" disabled>Review C2D PAI</button>
+              </div>
+            </form>
+          </div>
         </section>
 
           <section id="results-panel" class="panel results-panel" aria-labelledby="results-title">

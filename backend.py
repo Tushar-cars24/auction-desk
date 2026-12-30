@@ -33,8 +33,9 @@ WORKFLOWS = {
     "auction_only": ("Auction only", ("auction",)),
     "auction_bid": ("Auction + bid", ("auction", "bid")),
     "auction_bid_over": ("Auction + bid + trigger over", ("auction", "bid", "over")),
+    "auction_bid_over_pai": ("Auction + bid + trigger over + PAI", ("auction", "bid", "over", "pai")),
 }
-STEP_LABELS = {"auction": "Auction", "bid": "Place bid", "over": "Trigger auction over"}
+STEP_LABELS = {"auction": "Auction", "bid": "Place bid", "over": "Trigger auction over", "pai": "Raise PAI"}
 REDACTED = "[REDACTED]"
 MAX_CARS = 1000
 MAX_OVER_CARS = 10000
@@ -408,6 +409,8 @@ class AuctionService:
         workflow = data.get("workflow", "auction_only")
         if not isinstance(workflow, str) or workflow not in WORKFLOWS or workflow == "over_only":
             raise ValueError("Choose auction only, auction + bid, or auction + bid + trigger over.")
+        if workflow == "auction_bid_over_pai" and type_id not in {"ocb", "c2d"}:
+            raise ValueError("PAI is available only for OCB and Touch & Buy (C2D).")
         config = {
             "type": type_id,
             "session": self._session(data),
@@ -443,6 +446,10 @@ class AuctionService:
     def _step_request(self, config, car_id, step):
         if step == "auction":
             return self._request_for(config, car_id)
+        if step == "pai":
+            request_data = self._request_for(config, car_id)
+            request_data["payload"]["requestType"] = "retail"
+            return request_data
         if step == "bid":
             bid = config["bid"]
             payload = copy.deepcopy(bid["payload"])
@@ -748,10 +755,24 @@ class AuctionService:
         if step == "bid":
             return (True, None) if detail.get("bidSuccess") is True else (
                 False, "Bid response did not confirm detail.bidSuccess=true.")
-        auction_id = detail.get("auctionId")
-        valid_id = (isinstance(auction_id, int) and not isinstance(auction_id, bool) and auction_id > 0) or (
-            isinstance(auction_id, str) and re.fullmatch(r"[0-9]+", auction_id) is not None
-            and any(digit != "0" for digit in auction_id))
+        def valid(value):
+            return (isinstance(value, int) and not isinstance(value, bool) and value > 0) or (
+                isinstance(value, str) and re.fullmatch(r"[0-9]+", value) is not None
+                and any(digit != "0" for digit in value))
+
+        valid_id = valid(detail.get("auctionId"))
+        raised = valid(detail.get("requestedC24QuoteId"))
+        if step == "pai":
+            # The same endpoint starts another OCB, with an auction ID, when stage
+            # finds no verified highest bid to raise the PAI against.
+            if body.get("status") == 201 and raised:
+                return True, None
+            return False, (
+                "No PAI was raised. Stage started another OCB auction because it found no verified bid that qualifies for a PAI."
+                if valid_id else "The API did not confirm a raised PAI with a requested quote ID.")
+        if raised and not valid_id:
+            return False, ("Stage raised a PAI instead of starting an auction because this car already has a verified bid; "
+                           "later steps were not sent.")
         if body.get("status") != 201 or not valid_id:
             return False, "Auction response did not confirm status=201 and a positive detail.auctionId."
         if config["type"] == "live" and detail.get("success") is not True:

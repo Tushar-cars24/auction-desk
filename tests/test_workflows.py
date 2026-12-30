@@ -34,6 +34,8 @@ class WorkflowHandler(BaseHTTPRequestHandler):
         self.server.captured.append(captured)
         default = ({"status": 200, "detail": {"bidSuccess": True}} if self.path == "/v1/bid"
                    else True if self.path == "/v1/auction/trigger/over" else auction_ack(car_id))
+        if payload.get("requestType") == "retail":
+            default = self.server.pai_reply
         code, body = self.server.replies.get((self.path, car_id), (200, default))
         delay = self.server.delays.get((self.path, car_id), 0)
         if delay:
@@ -77,6 +79,7 @@ class WorkflowTests(unittest.TestCase):
         self.server.captured.clear()
         self.server.replies.clear()
         self.server.delays.clear()
+        self.server.pai_reply = {"status": 201, "detail": {"requestedC24QuoteId": 777, "currentHb": 540000}}
 
     def tearDown(self):
         self.service.shutdown()
@@ -424,6 +427,38 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual((final["status"], final["failed"]), ("cancelled", 1))
         self.assertEqual(self.service._executionConfigs, {})
         self.assertEqual(self.service._runSecrets, {})
+
+    def test_pai_starts_bids_marks_over_then_resends_the_start_as_retail(self):
+        for kind in ("ocb", "c2d"):
+            with self.subTest(type=kind):
+                self.server.captured.clear()
+                run = self.complete(self.service.start(self.config(type=kind, workflow="auction_bid_over_pai")))
+                self.assertEqual((run["succeeded"], run["failed"]), (1, 0))
+                self.assertEqual([entry["path"] for entry in self.server.captured],
+                                 ["/v1/requestBid", "/v1/bid", "/v1/auction/trigger/over", "/v1/requestBid"])
+                start, pai = self.server.captured[0]["payload"], self.server.captured[3]["payload"]
+                self.assertEqual((start["requestType"], pai["requestType"]), ("pll", "retail"))
+                self.assertEqual(dict(start, requestType="retail"), pai)
+
+    def test_pai_is_not_confirmed_without_a_quote_id_and_names_a_replacement_ocb(self):
+        for detail, message in (({"auctionId": 999}, "started another OCB"), ({}, "did not confirm a raised PAI")):
+            with self.subTest(detail=detail):
+                self.server.pai_reply = {"status": 201, "detail": detail}
+                run = self.complete(self.service.start(self.config(type="ocb", workflow="auction_bid_over_pai")))
+                self.assertEqual(run["failed"], 1)
+                self.assertEqual([step["status"] for step in run["results"][0]["steps"]],
+                                 ["success", "success", "success", "error"])
+                self.assertIn(message, run["results"][0]["error"])
+
+    def test_pai_is_not_sent_when_mark_over_is_unconfirmed_and_never_runs_for_live(self):
+        self.server.replies[("/v1/auction/trigger/over", "101")] = (200, False)
+        run = self.complete(self.service.start(self.config(type="c2d", workflow="auction_bid_over_pai")))
+        self.assertEqual([step["status"] for step in run["results"][0]["steps"]], ["success", "success", "error", "skipped"])
+        self.assertEqual(len(self.server.captured), 3)
+        self.server.captured.clear()
+        with self.assertRaisesRegex(ValueError, "PAI is available only for OCB"):
+            self.service.start(self.config(type="live", workflow="auction_bid_over_pai"))
+        self.assertEqual(self.server.captured, [])
 
 
 if __name__ == "__main__":
