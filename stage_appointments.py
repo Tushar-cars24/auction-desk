@@ -21,7 +21,7 @@ VEHICLE_FIELDS = ("make", "makeId", "model", "modelId", "variant", "variantId", 
 REPORT_FIELDS = ("registrationStateId", "insuranceType", "carRegion")
 MANUAL_FIELDS = set(VEHICLE_FIELDS + REPORT_FIELDS)
 ID_ALIASES = {"makeid": "makeId", "modelid": "modelId", "variantid": "variantId"}
-FORM_FIELDS = MANUAL_FIELDS | {"count", "workers", "location", "slotTime"}
+FORM_FIELDS = MANUAL_FIELDS | {"count", "workers", "location", "slotTime", "gsFlag"}
 PREFILL_ID = "lajpat-nagar-swift-qc"
 PREFILL_FIELDS = {"preset", "count", "workers"}
 RANDOM_FIELDS = {"random", "appointmentType", "count", "workers"}
@@ -136,6 +136,9 @@ class AppointmentJobs:
         message = "" if self.operator else "Set C2B_STAGE_EMAIL to your CARS24 email, then restart to create appointments."
         types, cars = self._cars()
         result = {"available": True, "prefill": self._prefill(), "types": types, "carCount": len(cars)}
+        listed = read_json(self.harness / "fixtures" / "stage" / "dashboard-cars.json") or {}
+        if "gsFlag" in listed:  # older harness checkouts refuse the field
+            result["gsFlag"] = listed["gsFlag"]
         if not self._local_credentials():
             message = message or self.runner.setup_error() or ""
             result["maxCount"] = MAX_BATCH

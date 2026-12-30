@@ -231,7 +231,11 @@ Choose **Prefilled** (C2D only) to use the verified Lajpat Nagar Swift VXI prese
 preserves the preset's full inspection report settings, including blank
 insurance, Karnataka registration state `19`, and car region `5`.
 Choose **Manual entry** to edit the make, model, variant, their IDs, year,
-registration state ID, insurance type, car region, and booking location.
+registration state ID, insurance type, car region, GS flag, and booking location.
+The GS flag (`gsFlag`) starts at `0`. The Viz check compares it with the report. For `1`,
+the harness asks the inspection service to save the flag before QC, but stage may not keep
+it; Viz then shows a `gsFlag` mismatch. The flag alone does not start a GS auction. That
+needs `isGSInventoryBuy` and `instantTP` in the Live auction payload.
 Manual entry starts with the preset's displayed values when it is available.
 Choose **Check availability** to validate the data and review slots, then
 **Create appointments** to book the batch and take it through QC.

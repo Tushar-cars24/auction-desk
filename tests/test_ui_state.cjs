@@ -119,6 +119,7 @@ function dashboardHarness(initialRuns = [], options = {}) {
     }),
   };
   if (options.browserApi) context.auctionDeskBrowser = options.browserApi;
+  if (options.hostedAppointments) context.auctionDeskHostedAppointments = options.hostedAppointments;
   vm.createContext(context);
   vm.runInContext(source, context, { filename: sourcePath });
   return context;
@@ -227,6 +228,62 @@ test("appointment type fixes the car region and random cars are listed for revie
   await older.set("mode", "manual");
   await older.harness.dashboard.reviewAppointments({ preventDefault() {} });
   assert.equal("appointmentType" in older.calls.at(-1), false);
+});
+
+test("the GS flag starts at 0, is sent only for manual entry, and is hidden for older helpers", async () => {
+  const location = { storeId: 16, storeName: "Lajpat Nagar", storeCityId: 2, stateId: 1, zoneId: 74, lat: 7.63, lng: 80.81 };
+  const fields = { make: "Maruti Suzuki", makeId: 21, model: "Swift", modelId: 146, variant: "VXI", variantId: 7406, year: 2022,
+    registrationStateId: 19, insuranceType: "", carRegion: 5, location };
+  for (const gsFlag of [0, undefined]) {
+    const calls = [];
+    const harness = dashboardHarness([], { fetch: async (url, options) => {
+      const body = options.body ? JSON.parse(options.body) : null;
+      calls.push(body);
+      const result = url.endsWith("/config") ? { available: true, canCreate: true, prefill: { id: "lajpat-nagar-swift-qc", fields }, ...(gsFlag === undefined ? {} : { gsFlag }) }
+        : body ? { planId: "job", requested: 1, planned: 1, vehicle: fields, expectedViz: { ...fields, gsFlag: body.gsFlag }, bookingLocation: location, slots: [] } : { job: null };
+      return { ok: true, json: async () => result };
+    } });
+    harness.dashboard.bindEvents();
+    await harness.dashboard.loadAppointments();
+    const input = (name) => harness.document.getElementById("appt-" + name);
+    const setMode = async (mode) => { input("mode").value = mode; await input("mode").trigger("change"); };
+    const review = async () => { await harness.dashboard.reviewAppointments({ preventDefault() {} }); return calls.at(-1); };
+    assert.deepEqual([input("gsFlag-field").hidden, input("gsFlag").disabled], [gsFlag === undefined, gsFlag === undefined]);
+    assert.equal("gsFlag" in await review(), false);
+    await setMode("manual");
+    if (gsFlag === undefined) { assert.equal("gsFlag" in await review(), false); continue; }
+    assert.equal(input("gsFlag").value, "0");
+    assert.equal((await review()).gsFlag, 0);
+    input("gsFlag").value = 1;
+    assert.equal((await review()).gsFlag, 1);
+    assert.match(harness.elements.get("appointment-plan-summary").textContent, /car region 5, GS flag 1\./);
+    await setMode("prefilled");
+    assert.equal(input("gsFlag").value, "0");
+    await setMode("manual");
+    assert.equal(input("gsFlag").value, "1");
+  }
+});
+
+test("an out-of-date helper gets the setup command inside the message, ready to copy", async () => {
+  const command = "curl -fsSL https://example.test/setup.sh | bash";
+  const location = { storeId: 16, storeName: "Lajpat Nagar", storeCityId: 2, stateId: 1, zoneId: 74, lat: 7.63, lng: 80.81 };
+  const types = { C2D: { carRegion: 5, location, slotTime: "18:00" } };
+  for (const [options, outdated] of [[{}, true], [{ types }, true], [{ types, gsFlag: 0 }, false]]) {
+    const config = { available: true, canCreate: true, message: "", carCount: 6, ...options };
+    const harness = dashboardHarness([], { browserApi: { handle() {} }, hostedAppointments: {
+      handle: async (url) => ({ ok: true, json: async () => url.endsWith("/config") ? config : { job: null } }),
+    } });
+    harness.document.getElementById("appointment-command").textContent = command;
+    harness.dashboard.bindEvents();
+    await harness.dashboard.loadAppointments();
+    assert.equal(harness.elements.get("appointment-update").hidden, !outdated);
+    if (!outdated) continue;
+    const copied = [];
+    harness.navigator = { clipboard: { writeText: async (text) => { copied.push(text); } } };
+    await harness.document.getElementById("appointment-update-copy").trigger("click");
+    await harness.document.getElementById("appointment-copy").trigger("click");
+    assert.deepEqual(copied, [command, command]);
+  }
 });
 
 test("history refresh reconciles a short run completed before its first poll", async () => {

@@ -193,6 +193,17 @@ class StageAppointmentTests(unittest.TestCase):
         payload = json.loads((self.root / "calls.jsonl").read_text().splitlines()[0])["payload"]
         self.assertNotIn("appointmentType", payload)
 
+    def test_gs_flag_reaches_the_harness_only_when_the_harness_offers_it(self):
+        self.assertNotIn("gsFlag", self.call("/config")[1])
+        path = self.root / "fixtures" / "stage" / "dashboard-cars.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "gsFlag": 0}))
+        self.assertEqual(self.call("/config")[1]["gsFlag"], 0)
+        for value in (0, 1):
+            self.assertEqual(self.call("/plan", {**FORM, "gsFlag": value})[0], 200)
+            sent = json.loads((self.root / "calls.jsonl").read_text().splitlines()[-1])["payload"]
+            self.assertEqual(sent["gsFlag"], value)
+        self.assertEqual(self.call("/plan", {"random": True, "appointmentType": "C2D", "count": 1, "workers": 1, "gsFlag": 0})[0], 400)
+
     def test_abandoned_checkpoint_preserves_in_flight_appointments(self):
         directory = self.jobs.jobs / ("a" * 32)
         directory.mkdir(parents=True)

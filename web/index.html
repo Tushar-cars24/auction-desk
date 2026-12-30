@@ -167,6 +167,10 @@
         <section id="view-appointments" class="view" aria-labelledby="appointments-title" hidden>
           <div class="page-heading"><div><h1 id="appointments-title">Create new appointment</h1><p>Create test appointments through QC and check when the report reaches Viz.</p></div><div class="environment-pill"><span class="environment-dot"></span>Staging environment</div></div>
           <p id="appointment-availability" class="notice info" role="status" hidden></p>
+          <div id="appointment-update" class="notice info" hidden>
+            Your appointment helper is out of date. To get the latest fields, random cars and the C2B or C2D choice, run this command in Terminal, then reload this page.
+            <div class="setup-command"><code id="appointment-update-command"></code><button id="appointment-update-copy" type="button" class="button secondary">Copy</button></div>
+          </div>
           <div id="appointment-error" class="notice error" role="alert" hidden></div>
           <form id="appointment-form" class="panel" hidden>
             <div class="panel-heading"><h2>Vehicle and report details</h2></div>
@@ -198,6 +202,7 @@
                   <div class="field"><label for="appt-registrationStateId">Registration state ID</label><input id="appt-registrationStateId" type="number" min="1" max="2147483647" required><small>1 Delhi, 2 Haryana, 3 Uttar Pradesh, 14 Maharashtra, 19 Karnataka</small></div>
                   <div class="field"><label for="appt-insuranceType">Insurance type</label><select id="appt-insuranceType"><option value="">Blank</option><option>Comprehensive</option><option>Zero Depreciation</option><option>3rd Party</option><option>Insurance Expired</option></select></div>
                   <div class="field"><label for="appt-carRegion">Car region ID</label><input id="appt-carRegion" type="number" min="1" max="2147483647" required><small>27 for C2B, 5 for C2D. It must match the store's stage region.</small></div>
+                  <div id="appt-gsFlag-field" class="field" hidden><label for="appt-gsFlag">GS flag</label><input id="appt-gsFlag" type="number" min="0" max="1" step="1" value="0" required disabled><small>gsFlag on the inspection report: 0 normal, 1 GS. Stage may not keep 1; the Viz result shows a mismatch if it doesn't.</small></div>
                 </div>
                 <div class="form-divider"></div>
                 <h3>Booking location</h3>

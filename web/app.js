@@ -39,7 +39,7 @@
   let toastTimer;
   const appointments = { config: null, plan: null, job: null, mode: null, manualDraft: null, request: false, polling: false, timer: null };
   const appointmentFieldNames = ["make", "makeId", "model", "modelId", "variant", "variantId", "year",
-    "registrationStateId", "insuranceType", "carRegion", "storeName", "storeId", "storeCityId", "stateId",
+    "registrationStateId", "insuranceType", "carRegion", "gsFlag", "storeName", "storeId", "storeCityId", "stateId",
     "zoneId", "slotTime", "lat", "lng"];
 
   const carName = (car) => [car.year, car.make, car.model, car.variant].join(" ");
@@ -304,6 +304,7 @@
     return {
       make: formValue("make"), model: formValue("model"), variant: formValue("variant"),
       ...numbers(["makeId", "modelId", "variantId", "year", "registrationStateId", "carRegion"]),
+      ...(appointments.config.gsFlag === undefined ? {} : numbers(["gsFlag"])),
       ...batch, insuranceType: formValue("insuranceType"), location, ...(slotTime ? { slotTime } : {}), ...type,
     };
   }
@@ -329,7 +330,7 @@
     const prefilled = Boolean(prefill) && $("appt-mode").value === "prefilled";
     const random = Boolean(types) && $("appt-mode").value === "random";
     appointments.mode = random ? "random" : prefilled ? "prefilled" : "manual";
-    const defaults = { ...prefill, ...prefill?.location };
+    const defaults = { gsFlag: appointments.config?.gsFlag, ...prefill, ...prefill?.location };
     const fields = prefilled ? defaults : (appointments.manualDraft || defaults);
     for (const key of appointmentFieldNames) $("appt-" + key).value = fields[key] ?? "";
     if (types && appointments.mode === "manual") useTypeRegion();
@@ -385,6 +386,10 @@
         const types = Object.keys(config.types || {}).sort();
         if (!types.length) config.types = null;
         $("appt-type-field").hidden = !types.length;
+        const gsFlag = config.gsFlag !== undefined;
+        $("appt-gsFlag-field").hidden = $("appt-gsFlag").disabled = !gsFlag;
+        $("appointment-update").hidden = !hostedAppointments || (types.length > 0 && gsFlag);
+        $("appointment-update-command").textContent = $("appointment-command").textContent;
         $("appt-random-option").hidden = $("appt-random-option").disabled = !types.length;
         $("appt-carRegion").readOnly = types.length > 0;
         if (types.length) {
@@ -396,7 +401,6 @@
           $("appt-type").value = types.find((type) => config.types[type].carRegion === config.prefill?.fields.carRegion) || types[0];
           changeAppointmentType();
         } else {
-          if (hostedAppointments && !config.message) notice("appointment-availability", "Run the setup command below again to get random cars and the C2B or C2D choice.", "info");
           changeAppointmentMode();
         }
       }
@@ -414,8 +418,7 @@
     } catch (error) { notice("appointment-error", error.message, "error"); }
     finally { $("appointment-connect-button").disabled = false; }
   }
-  async function copyAppointmentCommand() {
-    const command = $("appointment-command");
+  async function copyAppointmentCommand(command) {
     try {
       await navigator.clipboard.writeText(command.textContent);
       toast("Command copied. Paste it into Terminal.");
@@ -444,7 +447,7 @@
         ...(cars.length ? [plan.appointmentType + " at " + location.storeName + ", car region " + report.carRegion + "."] : [
           carName(plan.vehicle || appointments.config.prefill.fields) + " at " + location.storeName + ".",
           "Registration state " + report.registrationStateId + ", " + (report.insuranceType || "blank insurance") +
-            ", car region " + report.carRegion + ".",
+            ", car region " + report.carRegion + (report.gsFlag === undefined ? "" : ", GS flag " + report.gsFlag) + ".",
         ]),
         plan.vehicleUnchecked ? "This car has no saved profile. The stage runner must check it first, and books nothing if it can't." : "",
         plan.planned < plan.requested ? "Adjust the count or booking location and check again." : "",
@@ -1043,7 +1046,8 @@
     $("over-form").addEventListener("submit", (event) => review(event, true));
     $("appointment-form").addEventListener("input", clearAppointmentPlan);
     $("appointment-connect").addEventListener("submit", connectAppointments);
-    $("appointment-copy").addEventListener("click", copyAppointmentCommand);
+    $("appointment-copy").addEventListener("click", () => copyAppointmentCommand($("appointment-command")));
+    $("appointment-update-copy").addEventListener("click", () => copyAppointmentCommand($("appointment-update-command")));
     $("appt-mode").addEventListener("change", changeAppointmentMode);
     $("appt-type").addEventListener("change", changeAppointmentType);
     $("appointment-form").addEventListener("submit", reviewAppointments);
