@@ -72,7 +72,7 @@ For either bid workflow, set a positive bid amount and paste your current token
 into **Session token** beside the app badge. The configured fixed Device ID is
 sent as `X-Device-Id` on every external API request. Its single source is
 `DEFAULT_DEVICE_ID` in `backend.py`; browser builds receive it through bootstrap
-defaults. The field is read-only, and per-request device overrides are ignored.
+defaults. It is not shown on the page, and per-request device overrides are ignored.
 The token remains in session memory and is redacted from review, results, and
 exports. No login token is included in the public site.
 

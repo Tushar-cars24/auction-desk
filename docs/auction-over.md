@@ -25,7 +25,7 @@ receive the token; bid bodies use the same token in `tokenNo`. C2D uses the head
 without adding an unrequested token body field. Every external API request also
 uses the configured fixed `X-Device-Id`. Its single definition is
 `DEFAULT_DEVICE_ID` in `backend.py`; the browser reads bootstrap defaults. The
-Device ID display is read-only, and caller-supplied device overrides are ignored.
+Device ID is not shown on the page, and caller-supplied device overrides are ignored.
 The configured ID is intentionally public configuration; the login token remains
 session-only.
 

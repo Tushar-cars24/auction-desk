@@ -132,7 +132,7 @@
   function runWorkflow(run) { return run.workflow || run.config?.workflow || "auction_only"; }
   function redactedText(value) {
     let text = String(value ?? "");
-    const credentials = [{ deviceId: state.defaults?.deviceId }, state.reviewed?.session, state.reviewed?.bid, ...Object.values(state.drafts).map((draft) => ({ token: draft.bidToken, deviceId: draft.deviceId })), { token: $("bid-token")?.value, deviceId: $("bid-device-id")?.value }];
+    const credentials = [{ deviceId: state.defaults?.deviceId }, state.reviewed?.session, state.reviewed?.bid, ...Object.values(state.drafts).map((draft) => ({ token: draft.bidToken, deviceId: draft.deviceId })), { token: $("bid-token")?.value }];
     for (const credential of credentials) {
       for (const raw of [credential?.token, credential?.deviceId]) {
         if (typeof raw !== "string" || !raw.trim()) continue;
@@ -159,7 +159,6 @@
   }
   function clearSessionCredentials() {
     $("bid-token").value = "";
-    $("bid-device-id").value = "";
     $("bid-token").type = "password";
     $("show-session-token").textContent = "Show";
     $("show-session-token").setAttribute("aria-pressed", "false");
@@ -1138,7 +1137,7 @@
       state.drafts.live = { carIds: "", payload: JSON.stringify(currentPreset().payload, null, 2), headers: JSON.stringify(currentPreset().headers, null, 2), workflow: "auction_only", stepDelaySeconds: bootstrap.defaults.stepDelaySeconds ?? 1, bidPayload: JSON.stringify(currentPreset().bidPayload || {}, null, 2) };
       $("payload-json").value = state.drafts.live.payload; $("headers-json").value = state.drafts.live.headers;
       $("workflow").value = "auction_only"; $("step-delay").value = state.drafts.live.stepDelaySeconds;
-      $("bid-token").value = ""; $("bid-device-id").value = bootstrap.defaults.deviceId || ""; $("bid-device-id").readOnly = true; $("bid-json").value = state.drafts.live.bidPayload;
+      $("bid-token").value = ""; $("bid-json").value = state.drafts.live.bidPayload;
       selectType("live"); fillSettings();
       $("over-delay").value = bootstrap.defaults.delaySeconds; $("over-timeout").value = bootstrap.defaults.timeoutSeconds;
       updateOver();
