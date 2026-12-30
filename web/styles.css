@@ -280,3 +280,10 @@ td{font-size:13px}
 .pai-grid .field-grid{margin:18px 0}
 .pai-grid .field small{font-size:13px}
 .pai-grid .field-heading{display:flex;align-items:center}
+#view-migrate .notice.info{margin-bottom:18px}
+#migrate-form{margin-bottom:24px}
+#migrate-form textarea{width:100%}
+#migrate-form .field{max-width:320px;margin:18px 0}
+#migrate-form .field small{font-size:13px}
+[data-view="migrate"]{white-space:normal}
+.results-table .response-cell.full-reason{white-space:normal;overflow-wrap:anywhere;min-width:220px}

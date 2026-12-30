@@ -38,7 +38,7 @@ def export_csv(run):
     columns = ["Run ID", "Auction type"]
     if chained:
         columns.extend(["Workflow", "Step"])
-    columns.extend(["Dry run", "Car ID", "Result", "HTTP status", "Elapsed ms", "Time", "Response", "Error"])
+    columns.extend(["Dry run", "Appointment ID" if run["type"] == "migrate" else "Car ID", "Result", "HTTP status", "Elapsed ms", "Time", "Response", "Error"])
     writer.writerow(columns)
     for result in run["results"]:
         rows = result.get("steps", []) if chained else [result]

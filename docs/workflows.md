@@ -24,6 +24,7 @@ All stages use the selected API origin, normally
 | OCB / Touch & Buy start | `POST /v1/requestBid` | Selected numeric car ID. |
 | Place bid | `POST /v1/bid` | Numeric car ID, selected bid amount and flags, session token. |
 | Mark over | `POST /v1/auction/trigger/over` | Body contains only the numeric `carId`. |
+| Migrate GS to NGS | `POST /v1/auction/migrate` | `appointmentId`, `price`, and `sourceFlow: "GS_ASSURED"`, with `x-tenant: CATEGORY_PANEL`. Runs alone, without the session token. |
 | Raise PAI | `POST /v1/requestBid` | The start request again, with `requestType: "retail"`. |
 
 The bid template preserves the supplied fields: `auctionType`, `highestBidder`,
@@ -56,6 +57,7 @@ request. `ServiceResponse` serializes its business response under `detail`.
 | OCB / Touch & Buy start | Numeric `status: 201` and a positive `detail.auctionId`. A quote ID alone is insufficient. |
 | Bid | `detail.bidSuccess: true`, with no failure envelope. |
 | Mark over | The response body parses as the literal boolean `true`. |
+| Migrate GS to NGS | A non-empty `resultantFlow`. |
 | Raise PAI | Numeric `status: 201` and a positive `detail.requestedC24QuoteId`. An `auctionId` instead means stage started another OCB, so no PAI was raised. |
 
 Failure flags, error envelopes, missing acknowledgements, HTTP errors, timeouts,

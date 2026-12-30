@@ -22,12 +22,13 @@
   const now = () => new Date().toISOString();
   const WORKFLOWS = {
     over_only: { label: "Auction over", steps: ["over"] },
+    migrate_only: { label: "Migrate GS to NGS", steps: ["migrate"] },
     auction_only: { label: "Auction only", steps: ["auction"] },
     auction_bid: { label: "Auction + bid", steps: ["auction", "bid"] },
     auction_bid_over: { label: "Auction + bid + mark over", steps: ["auction", "bid", "over"] },
     auction_bid_over_pai: { label: "Auction + bid + mark over + PAI", steps: ["auction", "bid", "over", "pai"] },
   };
-  const STEP_LABELS = { auction: "Start auction", bid: "Place bid", over: "Mark auction over", pai: "Raise PAI" };
+  const STEP_LABELS = { auction: "Start auction", bid: "Place bid", over: "Mark auction over", pai: "Raise PAI", migrate: "Migrate GS to NGS" };
   const BID_TEMPLATE = {
     carId: null, auctionType: "", bidAmount: 540000, highestBidder: false,
     isMaxBid: false, isParticipated: false, oneClickBuy: true, tokenNo: "",
@@ -85,6 +86,20 @@
       if (!seen.has(id)) { seen.add(id); ids.push(id); }
     }
     return { ids, duplicates: values.length - ids.length };
+  }
+
+  function migrateItems(raw) {
+    if (!Array.isArray(raw) || !raw.length) throw new ApiError("Enter at least one appointment ID.");
+    if (raw.length > MAX_CARS) throw new ApiError(`A batch can contain at most ${MAX_CARS} appointment IDs.`);
+    const prices = new Map();
+    for (const item of raw) {
+      const id = item?.appointmentId, price = item?.price;
+      if (typeof id !== "string" || !/^[1-9][0-9]{9,19}$/.test(id)) throw new ApiError("Every appointment ID must be a number of at least 10 digits.");
+      if (!Number.isInteger(price) || price < 1 || price > 2147483647) throw new ApiError(`Enter a positive whole-number price for appointment ${id}.`);
+      if (prices.has(id) && prices.get(id) !== price) throw new ApiError(`Appointment ${id} is listed with two different prices.`);
+      prices.set(id, price);
+    }
+    return { ids: [...prices.keys()], prices: Object.fromEntries(prices), duplicates: raw.length - prices.size };
   }
 
   function baseUrl(value) {
@@ -379,7 +394,8 @@
 
   function confirmStep(step, type, sent, chained) {
     if (sent.error || sent.status === null || sent.status < 200 || sent.status >= 300) {
-      return { confirmed: false, acknowledgement: "failed", error: sent.error || `HTTP ${sent.status}` };
+      const reason = step === "migrate" && sent.text ? listingErrorDetail(sent.text, new Set()) : "";
+      return { confirmed: false, acknowledgement: "failed", error: (sent.error || `HTTP ${sent.status}`) + (reason ? `: ${reason}` : "") };
     }
     if (!chained) return { confirmed: true, acknowledgement: "http_accepted", error: null };
     let body;
@@ -397,6 +413,10 @@
           || (typeof envelope.status === "string" && ["error", "failed", "failure"].includes(envelope.status.toLowerCase()))) {
         return { confirmed: false, acknowledgement: "rejected", error: "The API returned an application failure; later steps were not sent." };
       }
+    }
+    if (step === "migrate") {
+      return typeof body?.resultantFlow === "string" && body.resultantFlow ? { confirmed: true, acknowledgement: "confirmed", error: null }
+        : { confirmed: false, acknowledgement: "unconfirmed", error: "The API did not confirm the migration with a resultant flow." };
     }
     if (step === "bid") {
       return body?.detail?.bidSuccess === true ? { confirmed: true, acknowledgement: "confirmed", error: null }
@@ -426,6 +446,7 @@
     };
     const chained = run.workflow && run.workflow !== "auction_only";
     const columns = ["Run ID", "Auction type", "Dry run", "Car ID", "Result", "HTTP status", "Elapsed ms", "Time", "Response", "Error"];
+    if (run.type === "migrate") columns[3] = "Appointment ID";
     if (chained) columns.splice(2, 0, "Workflow", "Step");
     const rows = [columns];
     for (const result of run.results) {
@@ -476,11 +497,12 @@
     async _prepare(data) {
       if (!record(data)) throw new ApiError("Request body must be a JSON object.");
       const bootstrap = await this.bootstrap();
+      if (data.type === "migrate") return this._prepareMigrate(data, bootstrap);
       const over = data.type === "over";
       const preset = over ? { id: "over", name: "Auction over", endpoint: "/v1/auction/trigger/over", baseUrl: bootstrap.defaults.baseUrl, headers: { "Content-Type": "application/json" }, payload: { carId: null } } : bootstrap.presets.find((item) => item.id === data.type);
       if (!preset) throw new ApiError("Choose Live, OCB, or Touch & Buy (C2D).");
       const workflow = option(data, "workflow", over ? "over_only" : "auction_only");
-      if (typeof workflow !== "string" || !own(WORKFLOWS, workflow) || (over !== (workflow === "over_only"))) throw new ApiError("Choose a supported auction workflow.");
+      if (typeof workflow !== "string" || !own(WORKFLOWS, workflow) || workflow === "migrate_only" || (over !== (workflow === "over_only"))) throw new ApiError("Choose a supported auction workflow.");
       if (workflow === "auction_bid_over_pai" && !["ocb", "c2d"].includes(preset.id)) throw new ApiError("PAI is available only for OCB and Touch & Buy (C2D).");
       const overSource = option(data, "overSource", "manual");
       if (over && !OVER_SOURCES.includes(overSource)) throw new ApiError("Choose manual, Live, OCB, Touch & Buy, or all auction over.");
@@ -520,7 +542,28 @@
       return config;
     }
 
+    _prepareMigrate(data, bootstrap) {
+      if (option(data, "workflow", "migrate_only") !== "migrate_only") throw new ApiError("GS to NGS migrate supports only the migrate operation.");
+      if (option(data, "verifyTls", true) !== true) throw new ApiError("Browsers always verify server certificates. Use the desktop app if your staging environment needs a certificate bypass.");
+      const { ids, prices, duplicates } = migrateItems(data.items);
+      return {
+        type: "migrate", name: "GS to NGS migrate", endpoint: "/v1/auction/migrate",
+        workflow: "migrate_only", workflowLabel: WORKFLOWS.migrate_only.label, stepDelaySeconds: 0,
+        count: ids.length, duplicateCount: duplicates, carIds: ids, prices,
+        baseUrl: baseUrl(option(data, "baseUrl", bootstrap.defaults.baseUrl)),
+        delaySeconds: number(option(data, "delaySeconds", 1), "Request delay", 0, 60),
+        timeoutSeconds: number(option(data, "timeoutSeconds", 30), "Timeout", 1, 120),
+        verifyTls: true,
+        headers: { "Content-Type": "application/json", "x-tenant": "CATEGORY_PANEL" },
+        // The migrate API takes no login, so the session token is never sent to it.
+        session: sharedSession({}, bootstrap.defaults.deviceId),
+      };
+    }
+
     _stepFor(config, id, step) {
+      if (step === "migrate") {
+        return { step, label: STEP_LABELS[step], url: config.baseUrl + config.endpoint, headers: sessionHeaders(config.headers, config.session), payload: { appointmentId: id, price: config.prices[id], sourceFlow: "GS_ASSURED" } };
+      }
       if (step === "auction" || step === "pai") {
         const item = requestFor(config, id);
         if (step === "pai") item.payload.requestType = "retail";

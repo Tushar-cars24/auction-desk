@@ -13,6 +13,7 @@
   const typeLabels = { live: "LIVE", ocb: "OCB", c2d: "C2D", over: "OVER" };
   const workflowLabels = {
     over_only: "Mark auctions over",
+    migrate_only: "Migrate GS to NGS",
     auction_only: "Only run auction",
     auction_bid: "Run auction and place bid",
     auction_bid_over: "Run auction, place bid and mark over",
@@ -20,6 +21,8 @@
   };
   const overLabels = { manual: "Manual auction over", live: "Live auction over", ocb: "OCB auction over", c2d: "Touch & Buy auction over", all: "All auction over" };
   const paiTypes = ["ocb", "c2d"];
+  const unitOf = (type) => type === "migrate" ? "appointment" : "car";
+  const counted = (count, unit) => `${count.toLocaleString()} ${unit}${count === 1 ? "" : "s"}`;
   const bidParameterSpecs = [
     { key: "requestedHb", label: "Requested highest bid", unit: "₹", min: 0 },
     { key: "requestedC24Quote", label: "Requested C24 quote", unit: "₹", min: 0 },
@@ -272,10 +275,10 @@
     notice("form-error", "");
   }
   function setView(view, focus = true) {
-    const views = { run: "Run auction", over: "Auction over", pai: "PAI", appointments: "Create new appointment", history: "Run history", settings: "Connection settings" };
+    const views = { run: "Run auction", over: "Auction over", pai: "PAI", migrate: "GS to NGS migrate", appointments: "Create new appointment", history: "Run history", settings: "Connection settings" };
     if (!Object.hasOwn(views, view)) view = "run";
     state.view = view;
-    $("results-panel").hidden = !["run", "over", "pai"].includes(view);
+    $("results-panel").hidden = !["run", "over", "pai", "migrate"].includes(view);
     for (const name of Object.keys(views)) $("view-" + name).hidden = name !== view;
     for (const nav of document.querySelectorAll("[data-view]")) {
       const selected = nav.dataset.view === view;
@@ -723,23 +726,53 @@
       bid: { ...session, payload: { ...copy(preset.bidPayload), bidAmount } },
     };
   }
-  async function review(event, over = false, pai = null) {
+  // An ID has at least 10 digits, so a shorter number is the price of the ID before it.
+  function migrateItems() {
+    const items = [];
+    for (const value of $("migrate-ids").value.trim().split(/[\s,;]+/).filter(Boolean)) {
+      const last = items.at(-1);
+      if (/^[1-9][0-9]{9,19}$/.test(value)) items.push({ appointmentId: value, price: null });
+      else if (/^[0-9]{1,9}$/.test(value) && last && last.price === null) last.price = Number(value);
+      else throw new Error(`"${value}" is not an appointment ID or a price. Enter prices without commas.`);
+    }
+    return items;
+  }
+  function updateMigrate() {
+    let count = 0;
+    try { count = new Set(migrateItems().map((item) => item.appointmentId)).size; } catch (_) { /* Explained when the form is reviewed. */ }
+    $("migrate-count").textContent = counted(count, "appointment");
+    notice("migrate-error", "");
+  }
+  function migrateConfigInput() {
+    const items = migrateItems();
+    if (!items.length) throw new Error("Enter at least one appointment ID.");
+    const price = $("migrate-price").value.trim();
+    if (items.some((item) => item.price === null) && !(/^[0-9]+$/.test(price) && Number(price) > 0)) throw new Error("Enter a price, or add one after each appointment ID.");
+    return {
+      type: "migrate", workflow: "migrate_only",
+      items: items.map((item) => ({ ...item, price: item.price ?? Number(price) })),
+      baseUrl: state.settings.bidBaseUrl, delaySeconds: state.defaults.delaySeconds, timeoutSeconds: state.defaults.timeoutSeconds,
+      verifyTls: browserMode || state.settings.verifyTls,
+    };
+  }
+  async function review(event, over = false, pai = null, migrate = false) {
     event.preventDefault();
-    const errorId = over ? "over-error" : pai ? `pai-${pai}-error` : "form-error";
+    const errorId = over ? "over-error" : migrate ? "migrate-error" : pai ? `pai-${pai}-error` : "form-error";
     notice(errorId, "");
-    const button = $(over ? "over-review-button" : pai ? `pai-${pai}-review-button` : "review-button");
+    const button = $(over ? "over-review-button" : migrate ? "migrate-review-button" : pai ? `pai-${pai}-review-button` : "review-button");
     button.disabled = true;
     try {
-      const input = over ? overConfigInput() : pai ? paiConfigInput(pai) : configInput();
+      const input = over ? overConfigInput() : migrate ? migrateConfigInput() : pai ? paiConfigInput(pai) : configInput();
       const sessionKey = JSON.stringify(sessionInput());
       const generation = state.overGeneration;
       const preview = await json("/api/preview", input);
       if (sessionKey !== JSON.stringify(sessionInput()) || (over && generation !== state.overGeneration)) throw new Error("The session or auction selection changed. Review the current configuration again.");
       state.reviewed = copy(input);
-      $("review-title").textContent = over ? "Review auction over" : pai ? "Review your PAI run" : "Review your auction run";
-      $("review-intro").textContent = `${preview.name} · ${workflowName(preview.workflow || input.workflow)} · ${preview.count} ${preview.count === 1 ? "car" : "cars"}`;
+      const unit = unitOf(input.type);
+      $("review-title").textContent = over ? "Review auction over" : migrate ? "Review your migration" : pai ? "Review your PAI run" : "Review your auction run";
+      $("review-intro").textContent = `${preview.name} · ${workflowName(preview.workflow || input.workflow)} · ${counted(preview.count, unit)}`;
       $("review-url").textContent = preview.requests[0].url;
-      $("preview-car").textContent = `CAR ${preview.carIds[0]}`;
+      $("preview-car").textContent = `${unit.toUpperCase()} ${preview.carIds[0]}`;
       $("preview-json").textContent = displayJson(preview.requests[0].payload);
       const plan = $("review-steps");
       plan.replaceChildren();
@@ -750,17 +783,18 @@
         section.append(el("h3", "", `${index + 1}. ${step.label || step.step}`), el("p", "step-destination", `POST ${step.url}`), el("pre", "json-preview", displayJson({ headers: step.headers, payload: step.payload })));
         plan.append(section);
       }
-      $("review-ids-list").textContent = preview.carIds.join(", ");
+      $("review-ids-list").textContent = preview.carIds.map((id) => migrate ? `${id} (₹${preview.prices[id].toLocaleString("en-IN")})` : id).join(", ");
       $("timestamp-note").hidden = preview.type !== "live";
       const facts = $("review-facts");
       facts.replaceChildren();
-      for (const [label, value] of [["Between cars", seconds(preview.delaySeconds)], ["Between steps", ["auction_only", "over_only"].includes(input.workflow) ? "—" : seconds(preview.stepDelaySeconds ?? input.stepDelaySeconds)], ["Timeout", seconds(preview.timeoutSeconds)], ["Certificate check", preview.verifyTls ? "Enabled" : "Disabled"]]) {
+      for (const [label, value] of [[`Between ${unit}s`, seconds(preview.delaySeconds)], ["Between steps", ["auction_only", "over_only", "migrate_only"].includes(input.workflow) ? "—" : seconds(preview.stepDelaySeconds ?? input.stepDelaySeconds)], ["Timeout", seconds(preview.timeoutSeconds)], ["Certificate check", preview.verifyTls ? "Enabled" : "Disabled"]]) {
         const group = el("div"); group.append(el("dt", "", label), el("dd", "", value)); facts.append(group);
       }
       const warnings = [];
-      if (preview.duplicateCount) warnings.push(`${preview.duplicateCount} duplicate ${preview.duplicateCount === 1 ? "ID was" : "IDs were"} removed. Each car will run once.`);
+      if (preview.duplicateCount) warnings.push(`${preview.duplicateCount} duplicate ${preview.duplicateCount === 1 ? "ID was" : "IDs were"} removed. Each ${unit} will run once.`);
       if (!preview.verifyTls) warnings.push("Server certificate verification is disabled.");
       if (["auction_bid", "auction_bid_over", "auction_bid_over_pai"].includes(input.workflow) && !input.session.token) warnings.push("A session token is needed for a real bid workflow. You can dry run this plan without one.");
+      if (migrate) warnings.push("Each request moves the appointment out of GS on stage. The dashboard cannot undo it. Check every price under IDs in this run.");
       if (over) warnings.push("This run marks the reviewed cars over. It does not start auctions or place bids.");
       notice("review-warning", warnings.join(" "));
       notice("review-error", "");
@@ -785,7 +819,7 @@
       try { await refreshHistory(); }
       catch (error) { notice("connection-error", error.message); }
       $("results-panel").scrollIntoView({ behavior: "smooth", block: "start" });
-      toast(dryRun ? "Dry run started. No API requests will be sent." : state.reviewed?.type === "over" ? "Auction-over run started." : "Auction run started.");
+      toast(dryRun ? "Dry run started. No API requests will be sent." : state.reviewed?.type === "over" ? "Auction-over run started." : state.reviewed?.type === "migrate" ? "Migration run started." : "Auction run started.");
     } catch (error) { notice("review-error", error.message); }
     finally { setLaunching(false); }
   }
@@ -804,7 +838,7 @@
     return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
   function showDetail(result) {
-    $("detail-title").textContent = `Car ${result.carId}`;
+    $("detail-title").textContent = `${state.run?.type === "migrate" ? "Appointment" : "Car"} ${result.carId}`;
     const [, label] = resultStatus(result.status);
     $("detail-summary").textContent = `${label} · ${result.statusCode == null ? "No HTTP response" : `HTTP ${result.statusCode}`} · ${result.elapsedMs} ms · ${displayDate(result.at)}`;
     $("detail-request").textContent = displayJson(result.request);
@@ -845,13 +879,15 @@
     row.append(el("td", "", result.statusCode == null ? "—" : String(result.statusCode)), el("td", "", `${result.elapsedMs} ms`));
     const failedStep = result.steps?.find((step) => step.status === "error");
     const message = result.error || (failedStep && `${failedStep.label || failedStep.step}: ${failedStep.error || failedStep.response || "Step failed"}`) || result.response || "Empty response";
-    const response = el("td", "response-cell", redactedText(message).replace(/\s+/g, " ").slice(0, 200));
+    const response = el("td", `response-cell${result.error && state.run?.type === "migrate" ? " full-reason" : ""}`, redactedText(message).replace(/\s+/g, " ").slice(0, 200));
     row.append(response);
-    const details = el("td"); const button = el("button", "text-button", "View details"); button.type = "button"; button.setAttribute("aria-label", `View request details for car ${result.carId}`); button.addEventListener("click", () => showDetail(result)); details.append(button); row.append(details);
+    const details = el("td"); const button = el("button", "text-button", "View details"); button.type = "button"; button.setAttribute("aria-label", `View request details for ${unitOf(state.run?.type)} ${result.carId}`); button.addEventListener("click", () => showDetail(result)); details.append(button); row.append(details);
     $("results-body").append(row);
   }
   function showRun(run) {
     state.run = run;
+    const unit = unitOf(run.type);
+    $("results-id-heading").textContent = `${unit.toUpperCase()} ID`;
     const [kind, label] = runStatus(run);
     $("run-state").className = `status-chip ${kind}`;
     $("run-state").textContent = label;
@@ -870,10 +906,10 @@
     const percentage = run.total ? Math.round(run.processed / run.total * 100) : 0;
     $("progress-fill").style.width = `${percentage}%`;
     $("progress-bar").setAttribute("aria-valuenow", String(percentage));
-    $("progress-bar").setAttribute("aria-valuetext", `${run.processed} of ${run.total} cars processed`);
-    let caption = run.status === "running" ? `${run.processed} of ${run.total} cars processed. ${run.dryRun ? "No requests are being sent to the API." : "Requests are sent sequentially."}` : `${run.processed} of ${run.total} cars processed. Finished ${displayDate(run.finishedAt)}.`;
+    $("progress-bar").setAttribute("aria-valuetext", `${run.processed} of ${run.total} ${unit}s processed`);
+    let caption = run.status === "running" ? `${run.processed} of ${run.total} ${unit}s processed. ${run.dryRun ? "No requests are being sent to the API." : "Requests are sent sequentially."}` : `${run.processed} of ${run.total} ${unit}s processed. Finished ${displayDate(run.finishedAt)}.`;
     if (state.cancelRequested.has(run.id) && run.status === "running") caption = "Stopping queued requests. An in-flight API request may finish before the run stops.";
-    if (run.status === "cancelled") caption = `${run.processed} cars processed; ${run.remaining} queued cars were not sent.`;
+    if (run.status === "cancelled") caption = `${run.processed} ${unit}s processed; ${run.remaining} queued ${unit}s were not sent.`;
     if (run.error) caption = run.error;
     $("run-progress-caption").textContent = redactedText(caption);
     $("cancel-run").hidden = run.status !== "running";
@@ -894,7 +930,7 @@
       title.append(el("span", "history-workflow", workflowName(runWorkflow(run))));
       const mode = el("td"); mode.append(el("span", `status-chip ${run.dryRun ? "simulated" : "neutral"}`, run.dryRun ? "Dry run" : "API run")); row.append(mode, el("td", "", `${run.processed} / ${run.total}`));
       const [kind, label] = runStatus(run); const status = el("td"); status.append(el("span", `status-chip ${kind}`, label)); row.append(status);
-      const action = el("td"); const button = el("button", "button secondary small", "View run"); button.type = "button"; button.addEventListener("click", async () => { try { showRun(await json(`/api/runs/${run.id}`)); setView(run.type === "over" ? "over" : "run"); $("results-panel").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (error) { notice("connection-error", error.message); } }); action.append(button); row.append(action);
+      const action = el("td"); const button = el("button", "button secondary small", "View run"); button.type = "button"; button.addEventListener("click", async () => { try { showRun(await json(`/api/runs/${run.id}`)); setView(["over", "migrate"].includes(run.type) ? run.type : runWorkflow(run) === "auction_bid_over_pai" ? "pai" : "run"); $("results-panel").scrollIntoView({ behavior: "smooth", block: "start" }); } catch (error) { notice("connection-error", error.message); } }); action.append(button); row.append(action);
       $("history-body").append(row);
     }
   }
@@ -1085,6 +1121,8 @@
       $(`pai-${type}-form`).addEventListener("submit", (event) => review(event, false, type));
       $(`pai-${type}-form`).addEventListener("input", () => updatePai(type));
     }
+    $("migrate-form").addEventListener("submit", (event) => review(event, false, null, true));
+    $("migrate-form").addEventListener("input", updateMigrate);
     $("quit-app").addEventListener("click", quitApp);
   }
   async function initialize() {
@@ -1112,6 +1150,7 @@
         $(`pai-${type}-step-delay`).value = bootstrap.defaults.stepDelaySeconds ?? 1;
         $(`pai-${type}-review-button`).disabled = false;
       }
+      $("migrate-review-button").disabled = false;
       $("review-button").disabled = false;
       await refreshHistory();
       if (state.runs.length) showRun(state.runs.find((run) => run.status === "running") || state.runs[0]);

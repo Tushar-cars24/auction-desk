@@ -1630,9 +1630,45 @@ test("each PAI section reviews its own cars and amounts without touching the oth
 
 test("the PAI view has an OCB and a C2D section, no Live section, and shares the run monitor", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "web", "index.html"), "utf8");
-  const view = html.slice(html.indexOf('id="view-pai"'), html.indexOf('id="results-panel"'));
+  const view = html.slice(html.indexOf('id="view-pai"'), html.indexOf('id="view-migrate"'));
   assert.deepEqual([...view.matchAll(/<form id="([^"]+)"/g)].map((match) => match[1]), ["pai-ocb-form", "pai-c2d-form"]);
   assert.match(html, /data-view="pai"/);
   const ids = [...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]);
   assert.equal(new Set(ids).size, ids.length);
+});
+
+test("GS to NGS migrate takes one or many appointments with a shared or own price", async () => {
+  const previews = [];
+  const harness = browserHarness({ withoutTokenMeta: true, handle: async (requestPath, options) => {
+    if (requestPath === "/api/bootstrap") return Response.json({ presets: presets.map((preset) => ({ ...preset, carIds: [] })), defaults: { ...defaults, delaySeconds: 1, timeoutSeconds: 30 }, runtime: { version: "1.1.0", mode: "browser" } });
+    if (requestPath === "/api/runs") return Response.json({ runs: [] });
+    const input = JSON.parse(options.body);
+    previews.push(input);
+    const prices = Object.fromEntries(input.items.map((item) => [item.appointmentId, item.price]));
+    return Response.json({ ...input, name: "GS to NGS migrate", count: input.items.length, carIds: Object.keys(prices), prices, requests: [{ url: "https://example.test", payload: {}, steps: [] }] });
+  } });
+  await harness.dashboard.initialize();
+  const node = (id) => harness.document.getElementById(id);
+  node("bid-token").value = "synthetic-session-token";
+  const submit = async (ids, price) => {
+    node("migrate-ids").value = ids; node("migrate-price").value = price;
+    await node("migrate-form").trigger("input");
+    await node("migrate-form").trigger("submit", { preventDefault() {} });
+    return node("migrate-error").textContent;
+  };
+  assert.match(await submit("", "380000"), /at least one appointment ID/);
+  assert.match(await submit("10010000001", ""), /Enter a price/);
+  assert.match(await submit("455364", "380000"), /"455364" is not an appointment ID/);
+  assert.match(await submit("10010000001, 3,80,000", ""), /without commas/);
+  assert.equal(previews.length, 0);
+  assert.equal(await submit("10010000001", "380000"), "");
+  assert.equal(node("migrate-count").textContent, "1 appointment");
+  assert.equal(await submit("10010000001\t410000\n10010000002\n10010000003, 95000", "380000"), "");
+  assert.equal(node("migrate-count").textContent, "3 appointments");
+  assert.deepEqual(previews.map((item) => item.items.map((entry) => [entry.appointmentId, entry.price])), [
+    [["10010000001", 380000]], [["10010000001", 410000], ["10010000002", 380000], ["10010000003", 95000]],
+  ]);
+  assert.equal(JSON.stringify(previews).includes("synthetic-session-token"), false);
+  assert.match(node("review-ids-list").textContent, /10010000001 \(₹4,10,000\)/);
+  assert.match(node("preview-car").textContent, /^APPOINTMENT 10010000001$/);
 });

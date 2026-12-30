@@ -100,6 +100,17 @@ engine user. For each car the run:
 Stage raises a PAI only when the car has a verified highest bid. Otherwise the same
 request starts another OCB auction, and the run reports an error for that car.
 
+## Migrate GS to NGS
+
+The **GS to NGS migrate** tab calls `POST /v1/auction/migrate` once for each
+appointment, with `sourceFlow: "GS_ASSURED"` and the `x-tenant: CATEGORY_PANEL`
+header. It needs no session token.
+
+Enter one appointment ID, or one per line for bulk. **Price** applies to every
+appointment without its own price; to set one, add it after the ID, for example
+`10010000002, 380000`. Stage migrates only GS assured appointments that qualify for
+C2D. The results show its reason for each refusal.
+
 ## Mark auctions over
 
 Open **Auction over** in the sidebar and choose **Manual auction over**, **Live

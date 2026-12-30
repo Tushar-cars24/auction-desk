@@ -1363,3 +1363,41 @@ test("PAI reports a replacement OCB or a missing quote ID, stops on a failed ste
   assert.equal(response.status, 400);
   assert.match((await response.json()).error, /PAI is available only for OCB/);
 });
+
+const migration = (items, extra = {}) => ({ type: "migrate", workflow: "migrate_only", items, delaySeconds: 0, session: { token: sessionToken }, ...extra });
+
+test("migrate sends the documented request per appointment without the session token and reports refusals", async () => {
+  const seen = [];
+  const api = create(async (url, options) => {
+    const body = JSON.parse(options.body);
+    seen.push([url, body, options.headers]);
+    return body.appointmentId === "10010000002" ? Response.json({ status: 400, message: "C2B movement is not allowed" }, { status: 400 })
+      : Response.json(body.appointmentId === "10010000003" ? {} : { appointmentId: body.appointmentId, sourceFlow: "GS_ASSURED", resultantFlow: "C2D" });
+  });
+  const items = [["10010000001", 380000], ["10010000002", 410000], ["10010000003", 95000], ["10010000001", 380000]].map(([appointmentId, price]) => ({ appointmentId, price }));
+  const started = await api.start(migration(items));
+  const run = await complete(api, started.id);
+  assert.deepEqual([run.total, run.succeeded, run.failed], [3, 1, 2]);
+  assert.equal(seen[0][0], origin + "/v1/auction/migrate");
+  assert.deepEqual(seen[0][1], { appointmentId: "10010000001", price: 380000, sourceFlow: "GS_ASSURED" });
+  assert.equal(seen[0][2]["x-tenant"], "CATEGORY_PANEL");
+  assert.equal(seen.some(([, , headers]) => Object.keys(headers).some((key) => key.toLowerCase() === "authorization")), false);
+  assert.match(run.results[1].error, /HTTP 400.*C2B movement is not allowed/);
+  assert.match(run.results[2].error, /did not confirm the migration/);
+  const text = await (await call(api, `/api/runs/${started.id}/export?format=csv`)).text();
+  assert.match(text, /Appointment ID/);
+  assertNoSecrets(text);
+});
+
+test("migrate rejects bad IDs, bad prices, conflicting prices and other workflows before any request", async () => {
+  const api = create();
+  const id = "10010000001";
+  for (const [items, message] of [
+    [[], /at least one appointment/], [[{ appointmentId: "455364", price: 1 }], /at least 10 digits/],
+    [[{ appointmentId: id, price: 0 }], /whole-number price/], [[{ appointmentId: id, price: 1.5 }], /whole-number price/],
+    [[{ appointmentId: id }], /whole-number price/], [[{ appointmentId: id, price: 1 }, { appointmentId: id, price: 2 }], /two different prices/],
+  ]) await assert.rejects(api.start(migration(items)), message);
+  await assert.rejects(api.start(migration([{ appointmentId: id, price: 1 }], { workflow: "auction_only" })), /only the migrate operation/);
+  await assert.rejects(api.start(config({ type: "live", workflow: "migrate_only" })), /supported auction workflow/);
+  assert.equal(api.listRuns().length, 0);
+});

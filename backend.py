@@ -30,12 +30,14 @@ DEFAULT_DEVICE_ID = "b6f04e3e5b116af2"
 USER_AGENT = f"AuctionDesk/{APP_VERSION}"
 WORKFLOWS = {
     "over_only": ("Auction over", ("over",)),
+    "migrate_only": ("Migrate GS to NGS", ("migrate",)),
     "auction_only": ("Auction only", ("auction",)),
     "auction_bid": ("Auction + bid", ("auction", "bid")),
     "auction_bid_over": ("Auction + bid + trigger over", ("auction", "bid", "over")),
     "auction_bid_over_pai": ("Auction + bid + trigger over + PAI", ("auction", "bid", "over", "pai")),
 }
-STEP_LABELS = {"auction": "Auction", "bid": "Place bid", "over": "Trigger auction over", "pai": "Raise PAI"}
+STEP_LABELS = {"auction": "Auction", "bid": "Place bid", "over": "Trigger auction over", "pai": "Raise PAI",
+               "migrate": "Migrate GS to NGS"}
 REDACTED = "[REDACTED]"
 MAX_CARS = 1000
 MAX_OVER_CARS = 10000
@@ -393,9 +395,51 @@ class AuctionService:
             "headers": self._headers({"Content-Type": "application/json"}), "payload": {},
         }
 
+    @staticmethod
+    def _migrate_items(raw):
+        if not isinstance(raw, list) or not raw:
+            raise ValueError("Enter at least one appointment ID.")
+        if len(raw) > MAX_CARS:
+            raise ValueError(f"A batch can contain at most {MAX_CARS} appointment IDs.")
+        prices = {}
+        for item in raw:
+            item = item if isinstance(item, dict) else {}
+            appointment_id, price = item.get("appointmentId"), item.get("price")
+            if not isinstance(appointment_id, str) or not re.fullmatch(r"[1-9][0-9]{9,19}", appointment_id):
+                raise ValueError("Every appointment ID must be a number of at least 10 digits.")
+            if isinstance(price, bool) or not isinstance(price, int) or not 1 <= price <= 2147483647:
+                raise ValueError(f"Enter a positive whole-number price for appointment {appointment_id}.")
+            if prices.get(appointment_id, price) != price:
+                raise ValueError(f"Appointment {appointment_id} is listed with two different prices.")
+            prices[appointment_id] = price
+        return prices, len(raw) - len(prices)
+
+    def _normalize_migrate(self, data):
+        if data.get("workflow", "migrate_only") != "migrate_only":
+            raise ValueError("GS to NGS migrate supports only the migrate operation.")
+        tls = data.get("verifyTls", True)
+        if not isinstance(tls, bool):
+            raise ValueError("verifyTls must be true or false.")
+        prices, duplicates = self._migrate_items(data.get("items"))
+        return {
+            "type": "migrate", "name": "GS to NGS migrate", "endpoint": "/v1/auction/migrate",
+            "count": len(prices), "duplicateCount": duplicates, "workflow": "migrate_only",
+            "workflowLabel": WORKFLOWS["migrate_only"][0], "carIds": list(prices), "prices": prices,
+            "baseUrl": self._base_url(data.get("baseUrl", BASE_URL)),
+            "delaySeconds": self._number(data.get("delaySeconds", 1), "Request delay", 0, 60),
+            "stepDelaySeconds": 0,
+            "timeoutSeconds": self._number(data.get("timeoutSeconds", 30), "Timeout", 1, 120),
+            "verifyTls": tls,
+            # The migrate API takes no login, so the session token is never sent to it.
+            "session": self._session({}),
+            "headers": self._headers({"Content-Type": "application/json", "x-tenant": "CATEGORY_PANEL"}),
+        }
+
     def _normalize(self, data, require_token=False):
         if not isinstance(data, dict):
             raise ValueError("Request body must be a JSON object.")
+        if data.get("type") == "migrate":
+            return self._normalize_migrate(data)
         if data.get("type") == "over":
             return self._normalize_over(data)
         type_id = data.get("type")
@@ -407,7 +451,7 @@ class AuctionService:
         if not isinstance(verify_tls, bool):
             raise ValueError("verifyTls must be true or false.")
         workflow = data.get("workflow", "auction_only")
-        if not isinstance(workflow, str) or workflow not in WORKFLOWS or workflow == "over_only":
+        if not isinstance(workflow, str) or workflow not in WORKFLOWS or workflow in {"over_only", "migrate_only"}:
             raise ValueError("Choose auction only, auction + bid, or auction + bid + trigger over.")
         if workflow == "auction_bid_over_pai" and type_id not in {"ocb", "c2d"}:
             raise ValueError("PAI is available only for OCB and Touch & Buy (C2D).")
@@ -444,6 +488,10 @@ class AuctionService:
         return config
 
     def _step_request(self, config, car_id, step):
+        if step == "migrate":
+            return {"carId": car_id, "url": config["baseUrl"] + config["endpoint"],
+                    "headers": self._shared_headers(config["headers"], config),
+                    "payload": {"appointmentId": car_id, "price": config["prices"][car_id], "sourceFlow": "GS_ASSURED"}}
         if step == "auction":
             return self._request_for(config, car_id)
         if step == "pai":
@@ -593,7 +641,8 @@ class AuctionService:
         secrets = _secret_values(data) | _secret_values(config)
         requests = []
         for car_id in config["carIds"]:
-            first = self._request_for(config, car_id)
+            first = (self._step_request(config, car_id, "migrate") if config["type"] == "migrate"
+                     else self._request_for(config, car_id))
             first["steps"] = [dict(self._step_request(config, car_id, step), step=step, label=STEP_LABELS[step])
                               for step in WORKFLOWS[config["workflow"]][1]]
             requests.append(first)
@@ -725,7 +774,8 @@ class AuctionService:
     def _confirmed_step(config, step, status, response, message):
         """Only source-proven acknowledgements unlock later mutations."""
         if message is not None:
-            return False, message
+            reason = _listing_error_detail(response, ()) if step == "migrate" and response else ""
+            return False, f"{message}: {reason}" if reason else message
         if status is None or not 200 <= status < 300:
             return False, f"{STEP_LABELS[step]} was not accepted by HTTP."
         # Preserve the original single-request runner's HTTP acceptance semantics.
@@ -750,6 +800,10 @@ class AuctionService:
             if (_finite_number(envelope_status) and envelope_status >= 400) or (
                     isinstance(envelope_status, str) and envelope_status.lower() in {"error", "failed", "failure"}):
                 return False, f"{STEP_LABELS[step]} response reported failure."
+        if step == "migrate":
+            flow = body.get("resultantFlow")
+            return (True, None) if isinstance(flow, str) and flow else (
+                False, "The API did not confirm the migration with a resultant flow.")
         if not isinstance(detail, dict):
             return False, f"{STEP_LABELS[step]} response did not include the required detail acknowledgement."
         if step == "bid":

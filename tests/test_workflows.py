@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import backend
+from app import export_csv
 
 
 # Deliberately synthetic, non-JWT credentials; never use an operator token here.
@@ -29,7 +30,7 @@ def auction_ack(car_id=101):
 class WorkflowHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        car_id = str(payload["carId"])
+        car_id = str(payload.get("carId", payload.get("appointmentId")))
         captured = {"path": self.path, "payload": payload, "headers": dict(self.headers)}
         self.server.captured.append(captured)
         default = ({"status": 200, "detail": {"bidSuccess": True}} if self.path == "/v1/bid"
@@ -458,6 +459,37 @@ class WorkflowTests(unittest.TestCase):
         self.server.captured.clear()
         with self.assertRaisesRegex(ValueError, "PAI is available only for OCB"):
             self.service.start(self.config(type="live", workflow="auction_bid_over_pai"))
+        self.assertEqual(self.server.captured, [])
+
+    def test_migrate_sends_the_documented_request_and_reports_refusals(self):
+        path = "/v1/auction/migrate"
+        self.server.replies[(path, "10010000001")] = (200, {"appointmentId": "10010000001", "sourceFlow": "GS_ASSURED", "resultantFlow": "C2D"})
+        self.server.replies[(path, "10010000002")] = (400, {"status": 400, "message": "C2B movement is not allowed"})
+        self.server.replies[(path, "10010000003")] = (200, {})
+        items = [{"appointmentId": f"1001000000{n}", "price": price} for n, price in ((1, 380000), (2, 410000), (3, 95000), (1, 380000))]
+        config = {"type": "migrate", "items": items, "baseUrl": self.base_url, "delaySeconds": 0, "session": {"token": TEST_CREDENTIAL}}
+        preview = self.service.preview(config)
+        self.assertEqual((preview["count"], preview["duplicateCount"]), (3, 1))
+        run = self.complete(self.service.start(config))
+        self.assertEqual((run["succeeded"], run["failed"]), (1, 2))
+        first = self.server.captured[0]
+        self.assertEqual((first["path"], first["payload"]), (path, {"appointmentId": "10010000001", "price": 380000, "sourceFlow": "GS_ASSURED"}))
+        headers = {key.lower(): value for key, value in first["headers"].items()}
+        self.assertEqual(headers["x-tenant"], "CATEGORY_PANEL")
+        self.assertNotIn("authorization", headers)
+        self.assertIn("C2B movement is not allowed", run["results"][1]["error"])
+        self.assertIn("did not confirm the migration", run["results"][2]["error"])
+        self.assertIn(b"Appointment ID", export_csv(run))
+
+    def test_migrate_rejects_bad_input_before_any_request(self):
+        good = "10010000001"
+        for items, message in (([], "at least one appointment"), ([{"appointmentId": "455364", "price": 1}], "at least 10 digits"),
+                               ([{"appointmentId": good, "price": 0}], "whole-number price"), ([{"appointmentId": good}], "whole-number price"),
+                               ([{"appointmentId": good, "price": 1}, {"appointmentId": good, "price": 2}], "two different prices")):
+            with self.subTest(items=items), self.assertRaisesRegex(ValueError, message):
+                self.service.start({"type": "migrate", "items": items, "baseUrl": self.base_url})
+        with self.assertRaises(ValueError):
+            self.service.start(self.config(workflow="migrate_only"))
         self.assertEqual(self.server.captured, [])
 
 
